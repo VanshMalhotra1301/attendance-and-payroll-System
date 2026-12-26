@@ -1,0 +1,201 @@
+import { randomUUID } from 'node:crypto';
+import { cookies, headers } from 'next/headers';
+import type { ActorSessionDto } from '@shared/contracts';
+import {
+  AppError,
+  authorizeAnyPermission,
+  authorizePermission,
+  hasPermission,
+  type OrgContext,
+  type PermissionCapability,
+} from '@shared/kernel';
+import { isManagementRole } from '@shared/security/permissions';
+import { getRuntimeConfig } from '@infra/config/runtime';
+import { getAppContainer, type AppContainer } from '@infra/container';
+
+export interface AuthGuardOptions {
+  readonly request?: Request;
+  readonly rawToken?: string;
+  readonly container?: AppContainer;
+  readonly requestId?: string;
+}
+
+export interface AuthenticatedPrincipal {
+  readonly actor: ActorSessionDto;
+  readonly context: OrgContext;
+  readonly ctx: OrgContext;
+  readonly userId: string;
+  readonly sessionId: string;
+  readonly rawToken: string;
+}
+
+function parseCookieHeader(cookieHeader: string | null, cookieName: string): string | undefined {
+  if (!cookieHeader) return undefined;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === cookieName) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return undefined;
+}
+
+export function extractRequestIp(request?: Request, headerMap?: Headers): string | null {
+  const source = request?.headers ?? headerMap;
+  if (!source) return null;
+  const forwarded = source.get('x-forwarded-for');
+  if (forwarded) {
+    const first = forwarded.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return source.get('x-real-ip')?.trim() ?? null;
+}
+
+async function resolveSessionTokenAndIp(
+  options?: AuthGuardOptions,
+): Promise<{ rawToken: string | undefined; ipAddress: string | null; requestId: string }> {
+  const config = getRuntimeConfig();
+  if (options && 'rawToken' in options) {
+    return {
+      rawToken: options.rawToken,
+      ipAddress: options.request ? extractRequestIp(options.request) : null,
+      requestId:
+        options.requestId ?? options.request?.headers.get('x-request-id') ?? randomUUID(),
+    };
+  }
+  if (options?.request) {
+    const rawToken = parseCookieHeader(
+      options.request.headers.get('cookie'),
+      config.sessionCookieName,
+    );
+    const requestId = options.requestId ?? options.request.headers.get('x-request-id') ?? randomUUID();
+    const ipAddress = extractRequestIp(options.request);
+    return { rawToken, ipAddress, requestId };
+  }
+
+  const [cookieStore, headerList] = await Promise.all([cookies(), headers()]);
+  const rawToken = cookieStore.get(config.sessionCookieName)?.value;
+  const requestId = options?.requestId ?? headerList.get('x-request-id') ?? randomUUID();
+  const ipAddress = extractRequestIp(undefined, headerList);
+  return { rawToken, ipAddress, requestId };
+}
+
+export async function getOptionalAuthenticatedUser(
+  options?: AuthGuardOptions,
+): Promise<AuthenticatedPrincipal | null> {
+  const { rawToken, ipAddress, requestId } = await resolveSessionTokenAndIp(options);
+  if (!rawToken) return null;
+
+  const container = options?.container ?? getAppContainer();
+  const resolved = await container.services.auth.resolveSessionContext(
+    rawToken,
+    requestId,
+    ipAddress,
+  );
+  if (!resolved) return null;
+
+  return {
+    actor: resolved.actor,
+    context: resolved.context,
+    ctx: resolved.context,
+    userId: resolved.actor.userId,
+    sessionId: resolved.sessionId,
+    rawToken,
+  };
+}
+
+function assertPasswordChangeSatisfied(
+  principal: AuthenticatedPrincipal,
+  options?: AuthGuardOptions,
+): void {
+  if (!principal.actor.mustChangePassword) return;
+  const reqUrl = options?.request?.url ?? '';
+  if (reqUrl.includes('/api/v1/auth/')) return;
+  throw new AppError(
+    'FORBIDDEN',
+    'PASSWORD_CHANGE_REQUIRED: Update your temporary password before performing this action.',
+  );
+}
+
+export async function requireAuthenticatedUser(
+  options?: AuthGuardOptions,
+): Promise<AuthenticatedPrincipal> {
+  const principal = await getOptionalAuthenticatedUser(options);
+  if (!principal) {
+    throw new AppError('UNAUTHORIZED', 'Authentication required. Please sign in.');
+  }
+  assertPasswordChangeSatisfied(principal, options);
+  return principal;
+}
+
+export async function requireManagementAccess(
+  options?: AuthGuardOptions,
+): Promise<AuthenticatedPrincipal> {
+  const principal = await requireAuthenticatedUser(options);
+  if (!isManagementRole(principal.context.role)) {
+    throw new AppError(
+      'FORBIDDEN',
+      'Management portal access requires Owner, Admin, HR Manager, or Accounts Manager role.',
+    );
+  }
+  return principal;
+}
+
+export async function requirePermission(
+  capability: PermissionCapability,
+  options?: AuthGuardOptions,
+  message?: string,
+): Promise<AuthenticatedPrincipal> {
+  const principal = await requireAuthenticatedUser(options);
+  authorizePermission(principal.context, capability, message);
+  return principal;
+}
+
+export async function requireAnyPermission(
+  capabilities: readonly PermissionCapability[],
+  options?: AuthGuardOptions,
+  message?: string,
+): Promise<AuthenticatedPrincipal> {
+  const principal = await requireAuthenticatedUser(options);
+  authorizeAnyPermission(principal.context, capabilities, message);
+  return principal;
+}
+
+export async function requireEmployeeAccess(
+  options?: AuthGuardOptions & {
+    readonly targetEmployeeId?: string;
+    readonly managerReadPermission?: PermissionCapability;
+  },
+): Promise<AuthenticatedPrincipal & { readonly targetEmployeeId: string | null }> {
+  const principal = await requireAuthenticatedUser(options);
+  const managerPerm = options?.managerReadPermission ?? 'employee:read_all';
+  const canReadAll = hasPermission(principal.context, managerPerm);
+
+  if (options?.targetEmployeeId) {
+    if (!canReadAll && principal.context.employeeId !== options.targetEmployeeId) {
+      throw new AppError(
+        'FORBIDDEN',
+        'Access denied: you may only view or act on your own employee record.',
+      );
+    }
+    return {
+      ...principal,
+      targetEmployeeId: options.targetEmployeeId,
+    };
+  }
+
+  if (!canReadAll && !principal.context.employeeId) {
+    throw new AppError(
+      'FORBIDDEN',
+      'Your user account is not linked to a Bhawani Auto Parts employee profile.',
+    );
+  }
+
+  return {
+    ...principal,
+    targetEmployeeId: principal.context.employeeId,
+  };
+}

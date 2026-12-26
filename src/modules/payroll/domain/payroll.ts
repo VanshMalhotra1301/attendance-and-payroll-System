@@ -1,0 +1,228 @@
+import type { LocalDateString } from '@shared/kernel';
+
+export type SalaryCalcType = 'FIXED' | 'PERCENT_OF_BASIC' | 'PERCENT_OF_GROSS' | 'STATUTORY_PLACEHOLDER';
+export type ProrationBasis = 'CALENDAR_DAYS' | 'FIXED_30_DAYS' | 'SCHEDULED_WORKING_DAYS';
+export type RoundingMode = 'HALF_UP' | 'BANKERS' | 'FLOOR' | 'CEILING';
+export type SalaryComponentCategory = 'EARNING' | 'DEDUCTION' | 'EMPLOYER_CONTRIBUTION';
+export type PayrollRunStatus =
+  | 'DRAFT'
+  | 'CALCULATED'
+  | 'UNDER_REVIEW'
+  | 'APPROVED'
+  | 'FINALIZED'
+  | 'PAID'
+  | 'VOIDED';
+export type SalaryPaymentStatus = 'PENDING' | 'PROCESSING' | 'PAID' | 'FAILED' | 'REVERSED';
+export type PaymentSettlementStatus = 'PENDING' | 'PARTIAL' | 'PAID';
+export type PaymentMethod = 'BANK_TRANSFER' | 'ACH' | 'NEFT_RTGS' | 'CHEQUE' | 'CASH' | 'OTHER';
+export type AdvanceStatus =
+  | 'REQUESTED'
+  | 'APPROVED'
+  | 'DISBURSED'
+  | 'REPAYING'
+  | 'SETTLED'
+  | 'REJECTED'
+  | 'CANCELLED';
+
+export interface PayrollPolicy {
+  readonly id: string;
+  readonly name: string;
+  readonly payCycleAnchorDay: number;
+  readonly paydayOffsetDays: number;
+  readonly prorationBasis: ProrationBasis;
+  readonly roundingMode: RoundingMode;
+  readonly overtimeMultiplierBps: number;
+  readonly lateGracePenaltyEnabled: boolean;
+  readonly lateCountPerHalfDay: number;
+  readonly autoDeductApprovedAdvances: boolean;
+  readonly statutoryConfigJson: Record<string, unknown>;
+  readonly isDefault: boolean;
+  readonly isActive: boolean;
+  readonly effectiveFrom: LocalDateString;
+  readonly version: number;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export interface SalaryComponent {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly category: SalaryComponentCategory;
+  readonly calcType: SalaryCalcType;
+  readonly defaultBasisPoints: number | null;
+  readonly isProrated: boolean;
+  readonly isTaxable: boolean;
+  readonly displayOrder: number;
+  readonly isActive: boolean;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export interface SalaryStructureTemplateItem {
+  readonly id: string;
+  readonly templateId: string;
+  readonly componentId: string;
+  readonly calcTypeOverride: SalaryCalcType | null;
+  readonly amountMinor: bigint | null;
+  readonly basisPoints: number | null;
+  readonly sortOrder: number;
+}
+
+export interface SalaryStructureTemplate {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string | null;
+  readonly isActive: boolean;
+  readonly items: readonly SalaryStructureTemplateItem[];
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export interface PayrollRun {
+  readonly id: string;
+  readonly policyId: string;
+  readonly year: number;
+  readonly month: number;
+  readonly periodStart: LocalDateString;
+  readonly periodEnd: LocalDateString;
+  readonly currency: string;
+  readonly status: PayrollRunStatus;
+  readonly employeeCount: number;
+  readonly totalGrossMinor: bigint;
+  readonly totalDeductionsMinor: bigint;
+  readonly totalNetMinor: bigint;
+  readonly finalizedAt: Date | null;
+  readonly finalizedByUserId: string | null;
+  readonly paidAt: Date | null;
+  readonly voidReason: string | null;
+  readonly version: number;
+  readonly createdByUserId: string;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export interface PayrollEntryLineItem {
+  readonly id: string;
+  readonly payrollEntryId: string;
+  readonly componentId: string | null;
+  readonly code: string;
+  readonly name: string;
+  readonly category: SalaryComponentCategory;
+  readonly amountMinor: bigint;
+  readonly isAdjustment: boolean;
+  readonly notes: string | null;
+}
+
+export interface PayrollEntry {
+  readonly id: string;
+  readonly payrollRunId: string;
+  readonly employeeId: string;
+  readonly salaryPackageId: string | null;
+  readonly periodDaysHalf: number;
+  readonly payableDaysHalf: number;
+  readonly lopDaysHalf: number;
+  readonly overtimeMinutes: number;
+  readonly grossEarningsMinor: bigint;
+  readonly totalDeductionsMinor: bigint;
+  readonly employerContribMinor: bigint;
+  readonly advanceDeductedMinor: bigint;
+  readonly netPayMinor: bigint;
+  readonly warningsJson: readonly string[] | null;
+  readonly lineItems: readonly PayrollEntryLineItem[];
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export interface Payslip {
+  readonly id: string;
+  readonly payrollRunId: string;
+  readonly payrollEntryId: string;
+  readonly employeeId: string;
+  readonly year: number;
+  readonly month: number;
+  readonly payslipNumber: string;
+  readonly currency: string;
+  readonly grossEarningsMinor: bigint;
+  readonly totalDeductionsMinor: bigint;
+  readonly netPayMinor: bigint;
+  readonly snapshotJson: Record<string, unknown>;
+  readonly issuedAt: Date;
+}
+
+export interface SalaryPayment {
+  readonly id: string;
+  readonly payrollRunId: string;
+  readonly payrollEntryId: string;
+  readonly employeeId: string;
+  readonly currency: string;
+  readonly amountMinor: bigint;
+  readonly paymentMethod: PaymentMethod;
+  readonly status: SalaryPaymentStatus;
+  readonly referenceNumber: string | null;
+  readonly paidAt: Date | null;
+  readonly failureReason: string | null;
+  readonly processedByUserId: string | null;
+  readonly idempotencyKey?: string | null;
+  readonly version: number;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export interface EmployeeAdvance {
+  readonly id: string;
+  readonly employeeId: string;
+  readonly currency: string;
+  readonly principalAmountMinor: bigint;
+  readonly installmentAmountMinor: bigint;
+  readonly remainingBalanceMinor: bigint;
+  readonly reason: string;
+  readonly status: AdvanceStatus;
+  readonly approvedByUserId: string | null;
+  readonly approvedAt: Date | null;
+  readonly disbursedAt: Date | null;
+  readonly disbursementRef: string | null;
+  readonly version: number;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+}
+
+export interface AdvanceRepayment {
+  readonly id: string;
+  readonly advanceId: string;
+  readonly employeeId: string;
+  readonly payrollEntryId: string | null;
+  readonly currency: string;
+  readonly amountMinor: bigint;
+  readonly repaidAt: Date;
+  readonly notes: string | null;
+}
+
+const VALID_PAYROLL_TRANSITIONS: Readonly<Record<PayrollRunStatus, readonly PayrollRunStatus[]>> = {
+  DRAFT: ['CALCULATED', 'VOIDED'],
+  CALCULATED: ['CALCULATED', 'UNDER_REVIEW', 'APPROVED', 'VOIDED'],
+  UNDER_REVIEW: ['CALCULATED', 'APPROVED', 'VOIDED'],
+  APPROVED: ['UNDER_REVIEW', 'FINALIZED', 'VOIDED'],
+  FINALIZED: ['PAID'],
+  PAID: [],
+  VOIDED: [],
+};
+
+export function canTransitionPayrollRun(from: PayrollRunStatus, to: PayrollRunStatus): boolean {
+  return VALID_PAYROLL_TRANSITIONS[from].includes(to);
+}
+
+/**
+ * Derive payroll payment status cleanly from finalized net payable and paid payment totals.
+ */
+export function derivePaymentSettlementStatus(
+  netPayMinor: bigint,
+  paidAmountMinor: bigint,
+  isFinalized: boolean,
+): PaymentSettlementStatus {
+  if (!isFinalized) return 'PENDING';
+  if (netPayMinor <= 0n) return 'PAID';
+  if (paidAmountMinor <= 0n) return 'PENDING';
+  if (paidAmountMinor < netPayMinor) return 'PARTIAL';
+  return 'PAID';
+}

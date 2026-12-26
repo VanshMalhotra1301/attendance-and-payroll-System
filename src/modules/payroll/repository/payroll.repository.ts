@@ -1,0 +1,68 @@
+import type { LocalDateString, OrgContext } from '@shared/kernel';
+import type { PaginatedResult, PaginationParams, TransactionScope } from '@shared/persistence';
+import type {
+  AdvanceRepayment,
+  EmployeeAdvance,
+  PayrollEntry,
+  PayrollPolicy,
+  PayrollRun,
+  Payslip,
+  SalaryComponent,
+  SalaryPayment,
+  SalaryStructureTemplate,
+} from '../domain/payroll';
+
+export interface PayrollRepository {
+  listPolicies(ctx: OrgContext): Promise<readonly PayrollPolicy[]>;
+  findPolicyById(ctx: OrgContext, policyId: string): Promise<PayrollPolicy | null>;
+  findDefaultPolicy(ctx: OrgContext): Promise<PayrollPolicy | null>;
+  savePolicy(ctx: OrgContext, policy: PayrollPolicy, expectedVersion?: number, tx?: TransactionScope): Promise<void>;
+
+  listSalaryComponents(ctx: OrgContext): Promise<readonly SalaryComponent[]>;
+  saveSalaryComponent(ctx: OrgContext, component: SalaryComponent, tx?: TransactionScope): Promise<void>;
+  listSalaryTemplates(ctx: OrgContext): Promise<readonly SalaryStructureTemplate[]>;
+  saveSalaryTemplate(ctx: OrgContext, template: SalaryStructureTemplate, tx?: TransactionScope): Promise<void>;
+
+  listRuns(ctx: OrgContext, pagination: PaginationParams): Promise<PaginatedResult<PayrollRun>>;
+  findRunById(ctx: OrgContext, runId: string): Promise<PayrollRun | null>;
+  findActiveRunByPeriod(ctx: OrgContext, year: number, month: number): Promise<PayrollRun | null>;
+  isDateLockedByFinalizedPayroll(ctx: OrgContext, date: LocalDateString): Promise<boolean>;
+  saveRun(ctx: OrgContext, run: PayrollRun, expectedVersion?: number, tx?: TransactionScope): Promise<void>;
+
+  listEntriesForRun(ctx: OrgContext, payrollRunId: string): Promise<readonly PayrollEntry[]>;
+  findEntryById(ctx: OrgContext, entryId: string): Promise<PayrollEntry | null>;
+  saveEntry(ctx: OrgContext, entry: PayrollEntry, tx?: TransactionScope): Promise<void>;
+  saveEntriesForRun(ctx: OrgContext, payrollRunId: string, entries: readonly PayrollEntry[], tx?: TransactionScope): Promise<void>;
+
+  listPayslips(
+    ctx: OrgContext,
+    filter: { readonly employeeId?: string; readonly year?: number; readonly month?: number },
+    pagination: PaginationParams,
+  ): Promise<PaginatedResult<Payslip>>;
+  findPayslipById(ctx: OrgContext, payslipId: string): Promise<Payslip | null>;
+  savePayslips(ctx: OrgContext, payslips: readonly Payslip[], tx?: TransactionScope): Promise<void>;
+
+  listSalaryPaymentsForRun(ctx: OrgContext, payrollRunId: string): Promise<readonly SalaryPayment[]>;
+  listSalaryPayments(
+    ctx: OrgContext,
+    filter: { readonly payrollRunId?: string; readonly employeeId?: string },
+  ): Promise<readonly SalaryPayment[]>;
+  findSalaryPaymentByIdempotencyKey(ctx: OrgContext, idempotencyKey: string): Promise<SalaryPayment | null>;
+  saveSalaryPayment(ctx: OrgContext, payment: SalaryPayment, expectedVersion?: number, tx?: TransactionScope): Promise<void>;
+
+  listAdvances(
+    ctx: OrgContext,
+    filter: { readonly employeeId?: string },
+    pagination: PaginationParams,
+  ): Promise<PaginatedResult<EmployeeAdvance>>;
+  findAdvanceById(ctx: OrgContext, advanceId: string): Promise<EmployeeAdvance | null>;
+  saveAdvance(
+    ctx: OrgContext,
+    advance: EmployeeAdvance,
+    expectedVersion?: number,
+    tx?: TransactionScope,
+  ): Promise<void>;
+  listAdvanceRepayments(ctx: OrgContext, advanceId: string): Promise<readonly AdvanceRepayment[]>;
+  listAdvanceRepaymentsForEntry(ctx: OrgContext, payrollEntryId: string): Promise<readonly AdvanceRepayment[]>;
+  appendAdvanceRepayment(ctx: OrgContext, repayment: AdvanceRepayment, tx?: TransactionScope): Promise<void>;
+}

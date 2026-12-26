@@ -1,0 +1,307 @@
+import { z } from 'zod';
+import {
+  BasisPointsSchema,
+  CurrencyCodeSchema,
+  LocalDateSchema,
+  MoneyMinorSchema,
+  NonNegativeMoneyMinorSchema,
+  UuidSchema,
+} from './common';
+import { SalaryCalcTypeSchema } from './employee';
+
+export const ProrationBasisSchema = z.enum([
+  'CALENDAR_DAYS',
+  'FIXED_30_DAYS',
+  'SCHEDULED_WORKING_DAYS',
+]);
+export const RoundingModeSchema = z.enum(['HALF_UP', 'BANKERS', 'FLOOR', 'CEILING']);
+export const SalaryComponentCategorySchema = z.enum([
+  'EARNING',
+  'DEDUCTION',
+  'EMPLOYER_CONTRIBUTION',
+]);
+export const PayrollRunStatusSchema = z.enum([
+  'DRAFT',
+  'CALCULATED',
+  'UNDER_REVIEW',
+  'APPROVED',
+  'FINALIZED',
+  'PAID',
+  'VOIDED',
+]);
+export const PaymentSettlementStatusSchema = z.enum(['PENDING', 'PARTIAL', 'PAID']);
+export const SalaryPaymentStatusSchema = z.enum([
+  'PENDING',
+  'PROCESSING',
+  'PAID',
+  'FAILED',
+  'REVERSED',
+]);
+export const PaymentMethodSchema = z.enum([
+  'BANK_TRANSFER',
+  'ACH',
+  'NEFT_RTGS',
+  'CHEQUE',
+  'CASH',
+  'OTHER',
+]);
+export const AdvanceStatusSchema = z.enum([
+  'REQUESTED',
+  'APPROVED',
+  'DISBURSED',
+  'REPAYING',
+  'SETTLED',
+  'REJECTED',
+  'CANCELLED',
+]);
+
+export const CreatePayrollPolicySchema = z.object({
+  name: z.string().trim().min(2).max(140),
+  payCycleAnchorDay: z.number().int().min(1).max(28).default(1),
+  paydayOffsetDays: z.number().int().min(0).max(31).default(5),
+  prorationBasis: ProrationBasisSchema.default('CALENDAR_DAYS'),
+  roundingMode: RoundingModeSchema.default('HALF_UP'),
+  overtimeMultiplierBps: BasisPointsSchema.default(15000),
+  lateGracePenaltyEnabled: z.boolean().default(false),
+  lateCountPerHalfDay: z.number().int().min(1).max(31).default(3),
+  autoDeductApprovedAdvances: z.boolean().default(true),
+  customDivisorDays: z.number().int().min(15).max(31).nullable().optional(),
+  unmarkedDaysAsPresent: z.boolean().default(true),
+  dailyWorkHours: z.number().min(4).max(16).default(8),
+  isDefault: z.boolean().default(false),
+  effectiveFrom: LocalDateSchema,
+});
+export type CreatePayrollPolicyRequest = z.infer<typeof CreatePayrollPolicySchema>;
+
+export const UpdatePayrollPolicySchema = CreatePayrollPolicySchema.partial().extend({
+  expectedVersion: z.number().int().min(1),
+});
+export type UpdatePayrollPolicyRequest = z.infer<typeof UpdatePayrollPolicySchema>;
+
+export const CreateSalaryComponentSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(40)
+    .transform((v) => v.toUpperCase()),
+  name: z.string().trim().min(2).max(120),
+  category: SalaryComponentCategorySchema,
+  calcType: SalaryCalcTypeSchema.default('FIXED'),
+  defaultBasisPoints: BasisPointsSchema.optional(),
+  isProrated: z.boolean().default(true),
+  isTaxable: z.boolean().default(true),
+  displayOrder: z.number().int().min(0).max(1000).default(0),
+});
+export type CreateSalaryComponentRequest = z.infer<typeof CreateSalaryComponentSchema>;
+
+export const CreatePayrollRunSchema = z.object({
+  year: z.number().int().min(2020).max(2100),
+  month: z.number().int().min(1).max(12),
+  policyId: UuidSchema.optional(),
+  currency: CurrencyCodeSchema.optional(),
+  autoCalculate: z.boolean().default(true),
+  idempotencyKey: z.string().trim().max(128).optional(),
+});
+export type CreatePayrollRunRequest = z.infer<typeof CreatePayrollRunSchema>;
+
+export const PayrollTransitionSchema = z.object({
+  expectedVersion: z.number().int().min(1),
+  acknowledgeWarnings: z.boolean().optional(),
+  voidReason: z.string().trim().min(5).max(500).optional(),
+});
+export type PayrollTransitionRequest = z.infer<typeof PayrollTransitionSchema>;
+
+export const AdjustPayrollEntrySchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(40)
+    .transform((v) => v.toUpperCase()),
+  name: z.string().trim().min(2).max(120),
+  category: z.enum(['EARNING', 'DEDUCTION']),
+  amountMinor: MoneyMinorSchema.refine((v) => v > 0, {
+    message: 'Adjustment amount must be greater than zero.',
+  }),
+  notes: z.string().trim().max(300).optional(),
+});
+export type AdjustPayrollEntryRequest = z.infer<typeof AdjustPayrollEntrySchema>;
+
+export const RecordSalaryPaymentSchema = z.object({
+  payrollEntryId: UuidSchema,
+  amountMinor: NonNegativeMoneyMinorSchema.min(1).optional(),
+  paymentMethod: PaymentMethodSchema.default('BANK_TRANSFER'),
+  referenceNumber: z.string().trim().min(3).max(120),
+  paidAt: z.string().datetime().optional(),
+  idempotencyKey: z.string().trim().max(128).optional(),
+});
+export type RecordSalaryPaymentRequest = z.infer<typeof RecordSalaryPaymentSchema>;
+
+export const CreateEmployeeAdvanceSchema = z.object({
+  employeeId: UuidSchema.optional(),
+  currency: CurrencyCodeSchema.optional(),
+  principalAmountMinor: NonNegativeMoneyMinorSchema.min(100),
+  installmentAmountMinor: NonNegativeMoneyMinorSchema.min(100),
+  reason: z.string().trim().min(5).max(500),
+});
+export type CreateEmployeeAdvanceRequest = z.infer<typeof CreateEmployeeAdvanceSchema>;
+
+export const AdvanceDecisionSchema = z.object({
+  decision: z.enum(['APPROVED', 'REJECTED', 'DISBURSED']),
+  disbursementRef: z.string().trim().max(120).optional(),
+  expectedVersion: z.number().int().min(1),
+});
+export type AdvanceDecisionRequest = z.infer<typeof AdvanceDecisionSchema>;
+
+export interface PayrollPolicyDto {
+  id: string;
+  name: string;
+  payCycleAnchorDay: number;
+  paydayOffsetDays: number;
+  prorationBasis: z.infer<typeof ProrationBasisSchema>;
+  roundingMode: z.infer<typeof RoundingModeSchema>;
+  overtimeMultiplierBps: number;
+  lateGracePenaltyEnabled: boolean;
+  lateCountPerHalfDay: number;
+  autoDeductApprovedAdvances: boolean;
+  customDivisorDays: number | null;
+  unmarkedDaysAsPresent: boolean;
+  dailyWorkHours: number;
+  isDefault: boolean;
+  isActive: boolean;
+  effectiveFrom: string;
+  version: number;
+}
+
+export interface SalaryComponentDto {
+  id: string;
+  code: string;
+  name: string;
+  category: z.infer<typeof SalaryComponentCategorySchema>;
+  calcType: z.infer<typeof SalaryCalcTypeSchema>;
+  defaultBasisPoints: number | null;
+  isProrated: boolean;
+  isTaxable: boolean;
+  displayOrder: number;
+  isActive: boolean;
+}
+
+export interface PayrollEntryLineItemDto {
+  id: string;
+  componentId: string | null;
+  code: string;
+  name: string;
+  category: z.infer<typeof SalaryComponentCategorySchema>;
+  amountMinor: number;
+  isAdjustment: boolean;
+  notes: string | null;
+}
+
+export interface PayrollEntryDto {
+  id: string;
+  payrollRunId: string;
+  employeeId: string;
+  employeeCode?: string;
+  employeeName?: string;
+  salaryPackageId: string | null;
+  periodDaysHalf: number;
+  payableDaysHalf: number;
+  lopDaysHalf: number;
+  overtimeMinutes: number;
+  grossEarningsMinor: number;
+  totalDeductionsMinor: number;
+  employerContribMinor: number;
+  advanceDeductedMinor: number;
+  netPayMinor: number;
+  paidAmountMinor: number;
+  remainingAmountMinor: number;
+  paymentStatus: z.infer<typeof PaymentSettlementStatusSchema>;
+  warnings: readonly string[];
+  lineItems: readonly PayrollEntryLineItemDto[];
+}
+
+export interface PayrollRunDto {
+  id: string;
+  policyId: string;
+  policyName?: string;
+  year: number;
+  month: number;
+  periodStart: string;
+  periodEnd: string;
+  currency: string;
+  status: z.infer<typeof PayrollRunStatusSchema>;
+  paymentStatus: z.infer<typeof PaymentSettlementStatusSchema>;
+  employeeCount: number;
+  totalGrossMinor: number;
+  totalDeductionsMinor: number;
+  totalNetMinor: number;
+  paidAmountMinor: number;
+  remainingAmountMinor: number;
+  finalizedAt: string | null;
+  paidAt: string | null;
+  voidReason?: string | null;
+  version: number;
+  createdAt: string;
+}
+
+export interface PayslipDto {
+  id: string;
+  payrollRunId: string;
+  payrollEntryId: string;
+  employeeId: string;
+  employeeCode?: string;
+  employeeName?: string;
+  year: number;
+  month: number;
+  payslipNumber: string;
+  currency: string;
+  grossEarningsMinor: number;
+  totalDeductionsMinor: number;
+  netPayMinor: number;
+  paidAmountMinor?: number;
+  remainingAmountMinor?: number;
+  paymentStatus?: z.infer<typeof PaymentSettlementStatusSchema>;
+  issuedAt: string;
+  snapshot: Record<string, unknown>;
+}
+
+export interface SalaryPaymentDto {
+  id: string;
+  payrollRunId: string;
+  payrollEntryId: string;
+  employeeId: string;
+  employeeCode?: string;
+  employeeName?: string;
+  currency: string;
+  amountMinor: number;
+  paymentMethod: z.infer<typeof PaymentMethodSchema>;
+  status: z.infer<typeof SalaryPaymentStatusSchema>;
+  referenceNumber: string | null;
+  paidAt: string | null;
+  version: number;
+}
+
+export interface EmployeeAdvanceDto {
+  id: string;
+  employeeId: string;
+  employeeCode?: string;
+  employeeName?: string;
+  currency: string;
+  principalAmountMinor: number;
+  installmentAmountMinor: number;
+  remainingBalanceMinor: number;
+  reason: string;
+  status: z.infer<typeof AdvanceStatusSchema>;
+  disbursementRef: string | null;
+  approvedAt?: string | null;
+  disbursedAt?: string | null;
+  version: number;
+  createdAt: string;
+}
+
+export interface PayrollRunDetailDto {
+  run: PayrollRunDto;
+  entries: PayrollEntryDto[];
+  payments: SalaryPaymentDto[];
+}

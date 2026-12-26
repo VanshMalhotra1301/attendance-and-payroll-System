@@ -1,0 +1,490 @@
+import { describe, expect, it, beforeEach } from 'vitest';
+import { getRuntimeConfig } from '@infra/config/runtime';
+import { resetContainerForTests, createAppContainer } from '@infra/container';
+import { createEmptyInMemoryStore } from '@infra/persistence/memory/memory-store';
+import { DEMO_IDS } from '@infra/persistence/memory/seed';
+import { CryptoTotpService } from '@infra/security/totp';
+import { resetRateLimiterForTests } from '@/server/rate-limit';
+import { POST as loginPost } from '@/app/api/v1/auth/login/route';
+import { POST as mfaVerifyPost } from '@/app/api/v1/auth/mfa/verify-login/route';
+import { GET as meGet, PATCH as mePatch } from '@/app/api/v1/auth/me/route';
+import { POST as pwChangePost } from '@/app/api/v1/auth/password/change/route';
+import { GET as sessionsGet, DELETE as sessionsOtherDelete } from '@/app/api/v1/auth/sessions/route';
+import { GET as mfaGet, POST as mfaPost, DELETE as mfaDelete } from '@/app/api/v1/auth/mfa/route';
+import { GET as authActivityGet } from '@/app/api/v1/auth/activity/route';
+import { POST as usersPost } from '@/app/api/v1/users/route';
+import { GET as userDetailGet, PATCH as userPatch } from '@/app/api/v1/users/[id]/route';
+import { POST as userResetPwPost } from '@/app/api/v1/users/[id]/reset-password/route';
+import { POST as userUnlockPost } from '@/app/api/v1/users/[id]/unlock/route';
+import { POST as userRevokePost } from '@/app/api/v1/users/[id]/revoke-sessions/route';
+import { GET as employeesGet, POST as employeesPost } from '@/app/api/v1/employees/route';
+import { POST as resetRequestPost } from '@/app/api/v1/auth/password-reset/request/route';
+import { POST as resetConfirmPost } from '@/app/api/v1/auth/password-reset/confirm/route';
+
+async function apiLogin(
+  email: string,
+  password: string,
+  ip = '10.20.30.40',
+  rememberMe = false,
+) {
+  const config = getRuntimeConfig();
+  const res = await loginPost(
+    new Request('http://localhost/api/v1/auth/login', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-real-ip': ip,
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0) Edg/126.0',
+      },
+      body: JSON.stringify({ email, password, rememberMe }),
+    }),
+  );
+  const json = (await res.json()) as {
+    ok: boolean;
+    data?: {
+      actor?: { userId: string; role: string; mustChangePassword: boolean };
+      mfaRequired?: boolean;
+      mfaChallengeToken?: string;
+    };
+    error?: { code: string; message: string };
+  };
+  const setCookie = res.headers.get('set-cookie') ?? '';
+  const match = setCookie.match(new RegExp(`${config.sessionCookieName}=([^;]+)`));
+  return {
+    status: res.status,
+    json,
+    cookie: match?.[1] ? `${config.sessionCookieName}=${match[1]}` : '',
+  };
+}
+
+describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Security', () => {
+  beforeEach(() => {
+    resetContainerForTests();
+    resetRateLimiterForTests();
+  });
+
+  it('bootstraps initial OWNER once without email verification and rejects duplicate bootstrap', async () => {
+    const store = createEmptyInMemoryStore();
+    const container = createAppContainer(store);
+
+    const statusBefore = await container.services.auth.getBootstrapStatus();
+    expect(statusBefore.ownerInitialized).toBe(false);
+
+    const bootstrapped = await container.services.auth.bootstrapInitialOwner(
+      {
+        fullName: 'Vikram Aditya Bhawani',
+        email: 'founder@bhawaniauto.local',
+        password: 'FounderSecure#2026!',
+      },
+      { ipAddress: '127.0.0.1', requestId: 'boot_1' },
+    );
+
+    expect(bootstrapped.created).toBe(true);
+    expect(bootstrapped.role).toBe('OWNER');
+    expect(bootstrapped.status).toBe('ACTIVE');
+
+    // Immediate login without any email verification
+    const loginRes = await container.services.auth.login(
+      { email: 'founder@bhawaniauto.local', password: 'FounderSecure#2026!' },
+      { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'boot_2' },
+    );
+    expect(loginRes.actor.role).toBe('OWNER');
+
+    // Duplicate bootstrap blocked forever
+    await expect(
+      container.services.auth.bootstrapInitialOwner(
+        {
+          fullName: 'Attacker',
+          email: 'rogue@bhawaniauto.local',
+          password: 'RoguePassword#2026!',
+        },
+        { ipAddress: '127.0.0.1', requestId: 'boot_3' },
+      ),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('creates an active employee + user account with one-time temp password, forces first-login change, and enforces Admin vs Owner bounds', async () => {
+    const admin = await apiLogin('admin@bhawaniauto.local', 'Admin#2026!');
+    expect(admin.status).toBe(200);
+
+    // 1. Admin CANNOT access Owner record, promote self to OWNER, or create OWNER
+    const ownerDetailBlocked = await userDetailGet(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}`, {
+        headers: { cookie: admin.cookie },
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
+    );
+    expect(ownerDetailBlocked.status).toBe(403);
+
+    const adminCreateOwnerBlocked = await usersPost(
+      new Request('http://localhost/api/v1/users', {
+        method: 'POST',
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          email: 'newowner@bhawaniauto.local',
+          fullName: 'Fake Owner',
+          role: 'OWNER',
+          generateTemporaryPassword: true,
+        }),
+      }),
+    );
+    expect(adminCreateOwnerBlocked.status).toBe(403);
+
+    const adminPromoteSelfBlocked = await userPatch(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.admin}`, {
+        method: 'PATCH',
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ role: 'OWNER' }),
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.admin }) },
+    );
+    expect(adminPromoteSelfBlocked.status).toBe(403);
+
+    // 2. Owner cannot suspend/demote last active OWNER
+    const owner = await apiLogin('owner@bhawaniauto.local', 'Owner#2026!');
+    const selfSuspendBlocked = await userPatch(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}`, {
+        method: 'PATCH',
+        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'SUSPENDED' }),
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
+    );
+    expect(selfSuspendBlocked.status).toBe(422);
+
+    // 3. Admin creates new active employee + linked account with generated temp password (no email verification!)
+    const empCreateRes = await employeesPost(
+      new Request('http://localhost/api/v1/employees', {
+        method: 'POST',
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          employeeCode: 'BAP-205',
+          firstName: 'Karan',
+          lastName: 'Malhotra',
+          workEmail: 'karan.malhotra@bhawaniauto.local',
+          phone: '+91-9811000205',
+          branchId: DEMO_IDS.bhawani.branchHq,
+          departmentId: DEMO_IDS.bhawani.deptOps,
+          designationId: DEMO_IDS.bhawani.desigTech,
+          defaultShiftId: DEMO_IDS.bhawani.shiftGeneral,
+          employmentType: 'FULL_TIME',
+          joiningDate: '2026-12-26',
+          userRole: 'EMPLOYEE',
+          createUserAccount: true,
+          accountStatus: 'ACTIVE',
+          generateTemporaryPassword: true,
+          requirePasswordChange: true,
+          sendInvite: false,
+        }),
+      }),
+    );
+    expect(empCreateRes.status).toBe(201);
+    const empCreateJson = (await empCreateRes.json()) as {
+      data: {
+        employee: { id: string; status: string };
+        temporaryPasswordOnce?: string;
+        linkedUserId?: string;
+      };
+    };
+    expect(empCreateJson.data.employee.status).toBe('ACTIVE');
+    expect(empCreateJson.data.temporaryPasswordOnce).toBeTruthy();
+
+    const tempPw = empCreateJson.data.temporaryPasswordOnce!;
+
+    // Immediate login without email verification
+    const karanFirstLogin = await apiLogin('karan.malhotra@bhawaniauto.local', tempPw, '10.1.1.5');
+    expect(karanFirstLogin.status).toBe(200);
+    expect(karanFirstLogin.json.data?.actor?.mustChangePassword).toBe(true);
+
+    // First-login guard blocks business APIs until password changed
+    const blockedPortalApi = await employeesGet(
+      new Request('http://localhost/api/v1/employees', {
+        headers: { cookie: karanFirstLogin.cookie },
+      }),
+    );
+    expect(blockedPortalApi.status).toBe(403);
+
+    // Employee updates password -> other devices revoked & rotated cookie continues cleanly
+    const secondDeviceLogin = await apiLogin('karan.malhotra@bhawaniauto.local', tempPw, '10.1.1.6');
+    const pwChangeRes = await pwChangePost(
+      new Request('http://localhost/api/v1/auth/password/change', {
+        method: 'POST',
+        headers: { cookie: karanFirstLogin.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          currentPassword: tempPw,
+          newPassword: 'KaranPersonal#2026!',
+          confirmPassword: 'KaranPersonal#2026!',
+        }),
+      }),
+    );
+    expect(pwChangeRes.status).toBe(200);
+    const rotatedCookieMatch = (pwChangeRes.headers.get('set-cookie') ?? '').match(
+      /(ap_session=[^;]+)/,
+    );
+    const rotatedCookie = rotatedCookieMatch?.[1] ?? '';
+    expect(rotatedCookie).toBeTruthy();
+
+    // Old device session is revoked (401)
+    const staleDeviceCall = await meGet(
+      new Request('http://localhost/api/v1/auth/me', {
+        headers: { cookie: secondDeviceLogin.cookie },
+      }),
+    );
+    expect(staleDeviceCall.status).toBe(401);
+
+    // Rotated session works & portal APIs unlocked cleanly
+    const unlockedEmpApi = await employeesGet(
+      new Request('http://localhost/api/v1/employees', {
+        headers: { cookie: rotatedCookie },
+      }),
+    );
+    expect(unlockedEmpApi.status).toBe(200);
+
+    // Cannot reuse previous temp password
+    const reuseRes = await pwChangePost(
+      new Request('http://localhost/api/v1/auth/password/change', {
+        method: 'POST',
+        headers: { cookie: rotatedCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          currentPassword: 'KaranPersonal#2026!',
+          newPassword: tempPw,
+          confirmPassword: tempPw,
+        }),
+      }),
+    );
+    expect(reuseRes.status).toBe(422);
+  });
+
+  it('enforces brute-force lockout, account unlock, Admin password reset & remote session revocation', async () => {
+    const unknownLogin = await apiLogin('missing@bhawaniauto.local', 'WrongPass#2026!', '10.9.9.1');
+    // Fail 5 times for Rahul
+    for (let i = 0; i < 5; i++) {
+      const badLogin = await apiLogin('rahul.sharma@bhawaniauto.local', 'WrongPass#2026!', '10.9.9.2');
+      expect(badLogin.status).toBe(401);
+      // Error message identical (zero enumeration)
+      expect(badLogin.json.error?.message).toBe(unknownLogin.json.error?.message);
+    }
+
+    // 6th attempt even with CORRECT password fails while locked
+    const lockedGoodPw = await apiLogin('rahul.sharma@bhawaniauto.local', 'Employee#2026!', '10.9.9.3');
+    expect(lockedGoodPw.status).toBe(401);
+
+    // Admin unlocks Rahul & resets password cleanly
+    const admin = await apiLogin('admin@bhawaniauto.local', 'Admin#2026!');
+    const unlockRes = await userUnlockPost(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}/unlock`, {
+        method: 'POST',
+        headers: { cookie: admin.cookie },
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.employee }) },
+    );
+    expect(unlockRes.status).toBe(200);
+
+    const rahulAfterUnlock = await apiLogin('rahul.sharma@bhawaniauto.local', 'Employee#2026!');
+    expect(rahulAfterUnlock.status).toBe(200);
+
+    // Admin revokes all Rahul sessions -> immediately 401
+    const revokeRes = await userRevokePost(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}/revoke-sessions`, {
+        method: 'POST',
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ reason: 'Security review' }),
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.employee }) },
+    );
+    expect(revokeRes.status).toBe(200);
+
+    const revokedCheck = await meGet(
+      new Request('http://localhost/api/v1/auth/me', {
+        headers: { cookie: rahulAfterUnlock.cookie },
+      }),
+    );
+    expect(revokedCheck.status).toBe(401);
+
+    // Admin resets Rahul's password using generated temporary password
+    const adminResetRes = await userResetPwPost(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}/reset-password`, {
+        method: 'POST',
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'GENERATE_TEMP',
+          requirePasswordChange: false,
+          revokeSessions: true,
+        }),
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.employee }) },
+    );
+    expect(adminResetRes.status).toBe(200);
+    const resetJson = (await adminResetRes.json()) as {
+      data: { temporaryPasswordOnce?: string };
+    };
+    expect(resetJson.data.temporaryPasswordOnce).toBeTruthy();
+
+    const rahulTempLogin = await apiLogin(
+      'rahul.sharma@bhawaniauto.local',
+      resetJson.data.temporaryPasswordOnce!,
+    );
+    expect(rahulTempLogin.status).toBe(200);
+
+    // Admin views non-Owner auth activity (does not see Owner)
+    const activityRes = await authActivityGet(
+      new Request('http://localhost/api/v1/auth/activity', {
+        headers: { cookie: admin.cookie },
+      }),
+    );
+    expect(activityRes.status).toBe(200);
+  });
+
+  it('supports profile update, device session management, optional TOTP MFA & recovery codes, and forgot/reset token security', async () => {
+    const owner = await apiLogin('owner@bhawaniauto.local', 'Owner#2026!');
+
+    // Profile self-update
+    const validPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]).toString('base64');
+    const profRes = await mePatch(
+      new Request('http://localhost/api/v1/auth/me', {
+        method: 'PATCH',
+        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          fullName: 'Vikram A. Bhawani',
+          phone: '+91-9811000009',
+          profileImageUrl: `data:image/png;base64,${validPng}`,
+          profileImageFileName: 'owner.png',
+        }),
+      }),
+    );
+    expect(profRes.status).toBe(200);
+
+    // Second session created -> list and revoke other device
+    const ownerDevice2 = await apiLogin('owner@bhawaniauto.local', 'Owner#2026!', '10.8.8.8', true);
+    const sessListRes = await sessionsGet(
+      new Request('http://localhost/api/v1/auth/sessions', {
+        headers: { cookie: ownerDevice2.cookie },
+      }),
+    );
+    const sessJson = (await sessListRes.json()) as { data: Array<{ id: string; isCurrent: boolean }> };
+    expect(sessJson.data.length).toBe(2);
+
+    const revokeOthers = await sessionsOtherDelete(
+      new Request('http://localhost/api/v1/auth/sessions', {
+        method: 'DELETE',
+        headers: { cookie: ownerDevice2.cookie },
+      }),
+    );
+    expect(revokeOthers.status).toBe(200);
+
+    const oldOwnerCheck = await meGet(
+      new Request('http://localhost/api/v1/auth/me', { headers: { cookie: owner.cookie } }),
+    );
+    expect(oldOwnerCheck.status).toBe(401);
+
+    // Optional TOTP MFA lifecycle
+    const beginMfa = await mfaPost(
+      new Request('http://localhost/api/v1/auth/mfa', {
+        method: 'POST',
+        headers: { cookie: ownerDevice2.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'BEGIN' }),
+      }),
+    );
+    const beginJson = (await beginMfa.json()) as {
+      data: { manualSecret: string; qrSvg: string };
+    };
+    expect(beginJson.data.manualSecret).toBeTruthy();
+    expect(beginJson.data.qrSvg).toContain('<svg');
+
+    const totpHelper = new CryptoTotpService(getRuntimeConfig().sessionSigningSecret);
+    const step = Math.floor(Date.now() / 1000 / 30);
+    const validCode = totpHelper.computeStepCode(beginJson.data.manualSecret, step);
+
+    const confirmMfa = await mfaPost(
+      new Request('http://localhost/api/v1/auth/mfa', {
+        method: 'POST',
+        headers: { cookie: ownerDevice2.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'CONFIRM', code: validCode }),
+      }),
+    );
+    expect(confirmMfa.status).toBe(200);
+    const confirmJson = (await confirmMfa.json()) as {
+      data: { enabled: true; recoveryCodes: string[] };
+    };
+    expect(confirmJson.data.recoveryCodes).toHaveLength(10);
+
+    // Login now prompts MFA challenge without issuing cookie yet
+    const challengeLogin = await apiLogin('owner@bhawaniauto.local', 'Owner#2026!');
+    expect(challengeLogin.status).toBe(200);
+    expect(challengeLogin.json.data?.mfaRequired).toBe(true);
+    expect(challengeLogin.cookie).toBe('');
+
+    // Complete MFA login with one-time backup recovery code
+    const firstRecovery = confirmJson.data.recoveryCodes[0]!;
+    const verifyRecoveryRes = await mfaVerifyPost(
+      new Request('http://localhost/api/v1/auth/mfa/verify-login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mfaChallengeToken: challengeLogin.json.data!.mfaChallengeToken,
+          code: firstRecovery,
+        }),
+      }),
+    );
+    expect(verifyRecoveryRes.status).toBe(200);
+    expect(verifyRecoveryRes.headers.get('set-cookie')).toContain('ap_session=');
+
+    // Disable MFA cleanly
+    const disableRes = await mfaDelete(
+      new Request('http://localhost/api/v1/auth/mfa', {
+        method: 'DELETE',
+        headers: { cookie: ownerDevice2.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ currentPassword: 'Owner#2026!' }),
+      }),
+    );
+    expect(disableRes.status).toBe(200);
+    const mfaStatusAfter = await (
+      await mfaGet(
+        new Request('http://localhost/api/v1/auth/mfa', {
+          headers: { cookie: ownerDevice2.cookie },
+        }),
+      )
+    ).json();
+    expect(mfaStatusAfter.data.isEnabled).toBe(false);
+
+    // Forgot password & single-use reset check
+    const reqReset = await resetRequestPost(
+      new Request('http://localhost/api/v1/auth/password-reset/request', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'nonexistent@bhawaniauto.local' }),
+      }),
+    );
+    expect(reqReset.status).toBe(200);
+
+    const reqRealReset = await resetRequestPost(
+      new Request('http://localhost/api/v1/auth/password-reset/request', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'rahul.sharma@bhawaniauto.local' }),
+      }),
+    );
+    const reqJson = (await reqRealReset.json()) as {
+      data: { accepted: true; devResetTokenPreview?: string };
+    };
+    const token = reqJson.data.devResetTokenPreview!;
+    const confirmReset = await resetConfirmPost(
+      new Request('http://localhost/api/v1/auth/password-reset/confirm', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token, newPassword: 'RahulResetPass#2026!' }),
+      }),
+    );
+    expect(confirmReset.status).toBe(200);
+
+    // Reuse of same reset token must fail
+    const replayReset = await resetConfirmPost(
+      new Request('http://localhost/api/v1/auth/password-reset/confirm', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token, newPassword: 'AnotherPass#2026!' }),
+      }),
+    );
+    expect(replayReset.status).toBe(422);
+  });
+});
