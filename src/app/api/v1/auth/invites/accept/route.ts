@@ -1,6 +1,7 @@
 import { AcceptInviteRequestSchema } from '@shared/contracts';
 import { getRuntimeConfig } from '@infra/config/runtime';
 import { getContainer } from '@infra/container';
+import { setSessionCookie } from '@/server/auth/cookies';
 import {
   enforceApiRateLimit,
   errorResponse,
@@ -30,13 +31,7 @@ export async function POST(request: Request) {
     });
 
     const response = okResponse({ actor: result.actor }, requestId, 200, undefined, rateHeaders);
-    response.cookies.set(config.sessionCookieName, result.signedToken, {
-      httpOnly: true,
-      secure: config.isProduction,
-      sameSite: 'lax',
-      path: '/',
-      expires: result.expiresAt,
-    });
+    setSessionCookie(response, result.signedToken, result.expiresAt, config);
     return response;
   } catch (error) {
     return errorResponse(error, requestId);

@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getRuntimeConfig, getSessionSecurityConfig } from '@infra/config/runtime';
 import { signSessionToken } from '@infra/security/session-token';
+import { clearSessionCookie, setSessionCookie } from '@/server/auth/cookies';
 import { middleware } from '@/middleware';
 
 describe('Session Security Configuration & Middleware Env Validation', () => {
@@ -115,5 +116,45 @@ describe('Session Security Configuration & Middleware Env Validation', () => {
     await expect(middleware(new NextRequest('https://app.example.com/admin'))).rejects.toThrow(
       'SECURITY_VIOLATION: SESSION_SIGNING_SECRET (>= 32 chars) is required in production.',
     );
+  });
+
+  it('sets and clears __Host-ap_session with Secure attribute and avoids stateless /login redirect loops', async () => {
+    const env = process.env as Record<string, string | undefined>;
+    const prodSecret = randomBytes(32).toString('hex');
+    env.NODE_ENV = 'production';
+    env.VERCEL_ENV = 'production';
+    env.SESSION_SIGNING_SECRET = prodSecret;
+    delete env.NEXT_PHASE;
+
+    const cfg = getSessionSecurityConfig();
+    const res = NextResponse.json({ ok: true });
+    setSessionCookie(res, 'tok', new Date(Date.now() + 60_000), cfg);
+    expect(res.headers.get('set-cookie')).toContain('__Host-ap_session=tok');
+    expect(res.headers.get('set-cookie')).toContain('Secure');
+
+    const logoutRes = NextResponse.json({ ok: true });
+    clearSessionCookie(logoutRes, cfg);
+    const clearedHeader = logoutRes.headers.get('set-cookie') ?? '';
+    expect(clearedHeader).toContain('__Host-ap_session=');
+    expect(clearedHeader).toContain('Max-Age=0');
+    expect(clearedHeader).toContain('Secure');
+    expect(clearedHeader).toContain('Path=/');
+
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signSessionToken(
+      { sid: 'revoked_sid', sub: 'u1', role: 'OWNER', ver: 1, iat: now, exp: now + 3600 },
+      prodSecret,
+    );
+    // /login does not blindly bounce based on JWT alone (prevents loop when DB session is revoked)
+    const loginRes = await middleware(
+      new NextRequest('https://app.example.com/login', {
+        headers: {
+          cookie: `__Host-ap_session=${token}`,
+          'x-forwarded-host': 'app.example.com',
+          'x-forwarded-proto': 'https, http',
+        },
+      }),
+    );
+    expect(loginRes.status).toBe(200);
   });
 });

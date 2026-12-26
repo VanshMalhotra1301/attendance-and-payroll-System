@@ -1,5 +1,6 @@
 import { getRuntimeConfig } from '@infra/config/runtime';
 import { getContainer } from '@infra/container';
+import { clearSessionCookie } from '@/server/auth/cookies';
 import {
   enforceApiRateLimit,
   errorResponse,
@@ -31,7 +32,7 @@ export async function DELETE(
     );
     const response = okResponse(res, requestId, 200, undefined, rateHeaders);
     if (res.revokedCurrent) {
-      response.cookies.delete(getRuntimeConfig().sessionCookieName);
+      clearSessionCookie(response, getRuntimeConfig());
     }
     return response;
   } catch (error) {

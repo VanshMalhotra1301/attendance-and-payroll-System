@@ -2,7 +2,6 @@
 
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import {
   Building2,
   CalendarClock,
@@ -24,7 +23,6 @@ import type { ActorSessionDto } from '@shared/contracts';
 import { cn } from '@/lib/utils';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
-import { useToast } from '@components/ui/toast';
 import { ThemeToggle } from './theme-toggle';
 
 export type SidebarIconName =
@@ -87,20 +85,19 @@ export function DashboardShell({
   headerActions,
   children,
 }: DashboardShellProps) {
-  const router = useRouter();
-  const { toast } = useToast();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
   async function handleLogout() {
     setLoggingOut(true);
     try {
-      await fetch('/api/v1/auth/logout', { method: 'POST' });
-      toast({ title: 'Signed out cleanly', variant: 'default' });
-      router.push('/login');
-      router.refresh();
+      await fetch('/api/v1/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
     } finally {
-      setLoggingOut(false);
+      window.location.assign('/login');
     }
   }
 

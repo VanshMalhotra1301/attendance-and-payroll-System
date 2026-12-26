@@ -1,5 +1,6 @@
 import { getRuntimeConfig } from '@infra/config/runtime';
 import { getContainer } from '@infra/container';
+import { clearSessionCookie } from '@/server/auth/cookies';
 import { errorResponse, getOptionalAuthenticatedUser, getRequestId, okResponse } from '@/server/http';
 
 export const runtime = 'nodejs';
@@ -16,7 +17,7 @@ export async function POST(request: Request) {
       });
     }
     const response = okResponse({ loggedOut: true }, requestId);
-    response.cookies.delete(config.sessionCookieName);
+    clearSessionCookie(response, config);
     return response;
   } catch (error) {
     return errorResponse(error, requestId);

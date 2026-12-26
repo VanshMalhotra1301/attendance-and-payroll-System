@@ -2,9 +2,9 @@
 
 import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { ArrowLeft, ArrowRight, LockKeyhole } from 'lucide-react';
 import type { ActorSessionDto } from '@shared/contracts';
+import { isManagementRole } from '@shared/security/permissions';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
 import { Input } from '@components/ui/input';
@@ -12,8 +12,7 @@ import { Label } from '@components/ui/label';
 import { useToast } from '@components/ui/toast';
 import { PasswordInput } from './password-field';
 
-export function LoginForm() {
-  const router = useRouter();
+export function LoginForm({ nextPath = null }: { nextPath?: string | null }) {
   const { toast } = useToast();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -24,21 +23,29 @@ export function LoginForm() {
   const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
   const [mfaCode, setMfaCode] = useState('');
 
+  function resolveDestination(actor: ActorSessionDto): string {
+    if (actor.mustChangePassword) {
+      return '/account?forcePasswordChange=1';
+    }
+    if (nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//')) {
+      if (nextPath.startsWith('/admin') && !isManagementRole(actor.role)) {
+        return '/employee';
+      }
+      return nextPath;
+    }
+    return isManagementRole(actor.role) ? '/admin' : '/employee';
+  }
+
   function completeLoginRedirect(actor: ActorSessionDto) {
     toast({
       title: `Welcome, ${actor.fullName}`,
       description: actor.mustChangePassword
-        ? 'Please update your temporary password before continuing.'
+        ? 'Please update your password before continuing.'
         : undefined,
       variant: 'success',
     });
 
-    if (actor.mustChangePassword) {
-      router.push('/account?forcePasswordChange=1');
-    } else {
-      router.push(actor.role === 'EMPLOYEE' ? '/employee' : '/admin');
-    }
-    router.refresh();
+    window.location.assign(resolveDestination(actor));
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -50,6 +57,8 @@ export function LoginForm() {
       const response = await fetch('/api/v1/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        cache: 'no-store',
         body: JSON.stringify({
           email: email.trim(),
           password,
@@ -100,6 +109,8 @@ export function LoginForm() {
       const response = await fetch('/api/v1/auth/mfa/verify-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        cache: 'no-store',
         body: JSON.stringify({
           mfaChallengeToken,
           code: mfaCode.trim(),

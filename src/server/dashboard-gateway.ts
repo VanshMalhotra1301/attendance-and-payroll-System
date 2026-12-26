@@ -185,6 +185,7 @@ export async function getAdminDashboardData() {
 export async function getAdminReportsPageData(reportTypeParam?: string) {
   const session = await getOptionalAuthenticatedUser();
   if (!session) redirect('/login');
+  if (session.actor.mustChangePassword) redirect('/account?forcePasswordChange=1');
   if (!isManagementRole(session.ctx.role)) {
     redirect('/employee');
   }
@@ -237,6 +238,7 @@ export async function getAdminReportsPageData(reportTypeParam?: string) {
 export async function getEmployeeProfileAdminData(employeeId: string) {
   const session = await getOptionalAuthenticatedUser();
   if (!session) redirect('/login');
+  if (session.actor.mustChangePassword) redirect('/account?forcePasswordChange=1');
   if (!isManagementRole(session.ctx.role)) {
     redirect('/employee');
   }
@@ -289,6 +291,7 @@ export async function getEmployeeProfileAdminData(employeeId: string) {
 export async function getAuditLogsPageData() {
   const session = await getOptionalAuthenticatedUser();
   if (!session) redirect('/login');
+  if (session.actor.mustChangePassword) redirect('/account?forcePasswordChange=1');
   if (!isManagementRole(session.ctx.role)) {
     redirect('/employee');
   }

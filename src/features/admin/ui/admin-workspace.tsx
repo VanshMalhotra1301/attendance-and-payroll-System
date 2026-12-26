@@ -42,6 +42,7 @@ import type {
 } from '@shared/contracts';
 import { hasAnyPermission, hasPermission, type OrgRole } from '@shared/security/permissions';
 import { AdminAttendancePanel } from '@features/attendance/ui/admin-attendance-panel';
+import { PasswordInput, PasswordStrengthMeter } from '@features/auth/ui/password-field';
 import { AdminPayrollPanel } from '@features/payroll/ui/admin-payroll-panel';
 import { AdminAnalyticsPanel } from '@features/reporting/ui/admin-analytics-panel';
 import { Badge } from '@components/ui/badge';
@@ -175,13 +176,13 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
   const [newSalaryMajor, setNewSalaryMajor] = useState('');
   const [newJoiningDate, setNewJoiningDate] = useState(todayIso);
   const [newAddress, setNewAddress] = useState('');
-  const [onboardingMode, setOnboardingMode] = useState<'DIRECT_TEMP_PASSWORD' | 'INVITE_LINK'>('DIRECT_TEMP_PASSWORD');
+  const [onboardingMode, setOnboardingMode] = useState<'DIRECT_LOGIN' | 'PROFILE_ONLY' | 'INVITE_LINK'>('DIRECT_LOGIN');
   const [accountStatus, setAccountStatus] = useState<'ACTIVE' | 'SUSPENDED'>('ACTIVE');
-  const [customTempPassword, setCustomTempPassword] = useState('');
-  const [requireFirstLoginPwChange, setRequireFirstLoginPwChange] = useState(true);
+  const [customPassword, setCustomPassword] = useState('');
+  const [confirmCustomPassword, setConfirmCustomPassword] = useState('');
+  const [requireFirstLoginPwChange, setRequireFirstLoginPwChange] = useState(false);
   const [creatingEmployee, setCreatingEmployee] = useState(false);
   const [latestInviteUrl, setLatestInviteUrl] = useState<string | null>(null);
-  const [latestTempCreds, setLatestTempCreds] = useState<{ email: string; tempPassword: string } | null>(null);
 
   // Edit Employee modal state
   const [editingEmp, setEditingEmp] = useState<EmployeeDto | null>(null);
@@ -302,6 +303,25 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
       return;
     }
 
+    if (onboardingMode === 'DIRECT_LOGIN') {
+      if (customPassword.length < 10) {
+        toast({
+          title: 'Password too short',
+          description: 'Please enter a password of at least 10 characters.',
+          variant: 'error',
+        });
+        return;
+      }
+      if (customPassword !== confirmCustomPassword) {
+        toast({
+          title: 'Passwords do not match',
+          description: 'Password and confirm password must match.',
+          variant: 'error',
+        });
+        return;
+      }
+    }
+
     const salaryNum = Number(newSalaryMajor);
     setCreatingEmployee(true);
     try {
@@ -325,19 +345,25 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
             ? { monthlySalaryMinor: Math.round(salaryNum * 100) }
             : {}),
           profileInfo: newAddress.trim() ? { address: newAddress.trim() } : undefined,
-          ...(onboardingMode === 'DIRECT_TEMP_PASSWORD'
+          ...(onboardingMode === 'DIRECT_LOGIN'
             ? {
                 createUserAccount: true,
                 accountStatus,
-                generateTemporaryPassword: !customTempPassword.trim(),
-                ...(customTempPassword.trim() ? { temporaryPassword: customTempPassword } : {}),
+                generateTemporaryPassword: false,
+                password: customPassword,
                 requirePasswordChange: requireFirstLoginPwChange,
                 sendInvite: false,
               }
-            : {
-                createUserAccount: false,
-                sendInvite: true,
-              }),
+            : onboardingMode === 'INVITE_LINK'
+              ? {
+                  createUserAccount: false,
+                  sendInvite: true,
+                }
+              : {
+                  createUserAccount: false,
+                  accountStatus,
+                  sendInvite: false,
+                }),
         }),
       });
       const json = (await res.json()) as {
@@ -361,20 +387,15 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
       setNewPhone('');
       setNewAddress('');
       setNewSalaryMajor('');
-      setCustomTempPassword('');
+      setCustomPassword('');
+      setConfirmCustomPassword('');
       setSettings((prev) => ({ ...prev, activeEmployeeCount: prev.activeEmployeeCount + 1 }));
-      if (json.data.temporaryPasswordOnce) {
-        setLatestTempCreds({
-          email: json.data.employee.workEmail,
-          tempPassword: json.data.temporaryPasswordOnce,
-        });
-      }
       if (json.data.inviteTokenPreview) {
         setLatestInviteUrl(`/accept-invite?token=${encodeURIComponent(json.data.inviteTokenPreview)}`);
       }
       toast({
         title: 'Employee Created',
-        description: `${json.data.employee.fullName} (${json.data.employee.employeeCode}) has been added.`,
+        description: `${json.data.employee.fullName} (${json.data.employee.employeeCode}) added with active portal access.`,
         variant: 'success',
       });
       await Promise.all([fetchEmployees({ page: 1 }), refreshAuditLogs()]);
@@ -845,15 +866,18 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="space-y-1">
-                        <Label>Login Account Provisioning</Label>
+                        <Label>Account Login Setup</Label>
                         <Select
                           value={onboardingMode}
-                          onValueChange={(v) => setOnboardingMode(v as 'DIRECT_TEMP_PASSWORD' | 'INVITE_LINK')}
+                          onValueChange={(v) =>
+                            setOnboardingMode(v as 'DIRECT_LOGIN' | 'PROFILE_ONLY' | 'INVITE_LINK')
+                          }
                         >
                           <SelectTrigger><SelectValue /></SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="DIRECT_TEMP_PASSWORD">Create Active Login + Temp Password</SelectItem>
+                            <SelectItem value="DIRECT_LOGIN">Create Active Account (Custom Password)</SelectItem>
                             <SelectItem value="INVITE_LINK">Generate Invite Link</SelectItem>
+                            <SelectItem value="PROFILE_ONLY">Profile Only (No Login Yet)</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
@@ -871,18 +895,29 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                         </Select>
                       </div>
                     </div>
-                    {onboardingMode === 'DIRECT_TEMP_PASSWORD' && (
-                      <div className="space-y-2 rounded-md border bg-muted/30 p-3">
+                    {onboardingMode === 'DIRECT_LOGIN' && (
+                      <div className="space-y-2.5 rounded-md border bg-muted/30 p-3">
                         <div className="space-y-1">
-                          <Label htmlFor="emp-temp-pw">
-                            Temporary Password (blank = auto-generate)
-                          </Label>
-                          <Input
-                            id="emp-temp-pw"
-                            type="password"
-                            value={customTempPassword}
-                            onChange={(e) => setCustomTempPassword(e.target.value)}
-                            placeholder="Leave blank to auto-generate"
+                          <Label htmlFor="emp-custom-pw">Account Password (min 10 chars)</Label>
+                          <PasswordInput
+                            id="emp-custom-pw"
+                            value={customPassword}
+                            onChange={(e) => setCustomPassword(e.target.value)}
+                            placeholder="Set password for this user"
+                            required
+                            minLength={10}
+                          />
+                          <PasswordStrengthMeter password={customPassword} minLength={settings.minPasswordLength} />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor="emp-confirm-pw">Confirm Password</Label>
+                          <PasswordInput
+                            id="emp-confirm-pw"
+                            value={confirmCustomPassword}
+                            onChange={(e) => setConfirmCustomPassword(e.target.value)}
+                            placeholder="Re-enter password"
+                            required
+                            minLength={10}
                           />
                         </div>
                         <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -892,7 +927,7 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                             onChange={(e) => setRequireFirstLoginPwChange(e.target.checked)}
                             className="h-4 w-4 rounded border-input"
                           />
-                          <span>Require password change on first login</span>
+                          <span>Require password change on next login</span>
                         </label>
                       </div>
                     )}
@@ -909,33 +944,6 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
             )}
           </div>
         </div>
-
-        {latestTempCreds && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs">
-            <div>
-              <span className="font-semibold text-foreground">One-Time Login Credentials Ready ({latestTempCreds.email}): </span>
-              <span className="rounded bg-background px-2 py-0.5 font-mono font-bold text-foreground">
-                {latestTempCreds.tempPassword}
-              </span>{' '}
-              <span className="text-muted-foreground">(Share securely now; never displayed again)</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  void navigator.clipboard.writeText(latestTempCreds.tempPassword);
-                  toast({ title: 'Temporary password copied', variant: 'success' });
-                }}
-              >
-                Copy
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => setLatestTempCreds(null)}>
-                Dismiss
-              </Button>
-            </div>
-          </div>
-        )}
 
         {latestInviteUrl && (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs dark:border-blue-900 dark:bg-blue-950/30">

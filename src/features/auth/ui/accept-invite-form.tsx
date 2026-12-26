@@ -2,7 +2,6 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { CheckCircle2, UserCheck } from 'lucide-react';
 import type { ActorSessionDto, InvitePreviewDto } from '@shared/contracts';
 import { Badge } from '@components/ui/badge';
@@ -15,7 +14,6 @@ import { Skeleton } from '@components/ui/skeleton';
 import { useToast } from '@components/ui/toast';
 
 export function AcceptInviteForm({ initialToken = '' }: { initialToken?: string }) {
-  const router = useRouter();
   const { toast } = useToast();
   const [token, setToken] = useState(initialToken);
   const [preview, setPreview] = useState<InvitePreviewDto | null>(null);
@@ -73,6 +71,8 @@ export function AcceptInviteForm({ initialToken = '' }: { initialToken?: string 
       const res = await fetch('/api/v1/auth/invites/accept', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        cache: 'no-store',
         body: JSON.stringify({
           token: token.trim(),
           fullName: fullName.trim(),
@@ -96,8 +96,7 @@ export function AcceptInviteForm({ initialToken = '' }: { initialToken?: string 
         variant: 'success',
       });
       const role = json.data.actor.role;
-      router.push(role === 'EMPLOYEE' ? '/employee' : '/admin');
-      router.refresh();
+      window.location.assign(role === 'EMPLOYEE' ? '/employee' : '/admin');
     } finally {
       setSubmitting(false);
     }

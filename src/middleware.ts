@@ -30,11 +30,11 @@ function isPublicPath(pathname: string): boolean {
   return false;
 }
 
-function applySecurityHeaders(response: NextResponse, isSensitiveRoute: boolean): NextResponse {
+function applySecurityHeaders(response: NextResponse, noStore: boolean): NextResponse {
   response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set('X-Frame-Options', 'DENY');
   response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-  if (isSensitiveRoute) {
+  if (noStore) {
     response.headers.set(
       'Cache-Control',
       'private, no-store, no-cache, must-revalidate, max-age=0',
@@ -50,13 +50,15 @@ function absoluteRedirect(
   pathname: string,
   searchParams?: Record<string, string>,
 ): NextResponse {
-  const host =
-    request.headers.get('host') ??
+  const rawHost =
     request.headers.get('x-forwarded-host') ??
+    request.headers.get('host') ??
     request.nextUrl.host;
-  const proto =
+  const host = rawHost.split(',')[0]?.trim() || request.nextUrl.host;
+  const rawProto =
     request.headers.get('x-forwarded-proto') ??
     request.nextUrl.protocol.replace(/:$/, '');
+  const proto = rawProto.split(',')[0]?.trim() || 'https';
   const url = new URL(`${proto}://${host}${pathname}`);
   if (searchParams) {
     for (const [k, v] of Object.entries(searchParams)) {
@@ -74,7 +76,13 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/admin') ||
     pathname.startsWith('/employee') ||
     pathname.startsWith('/account');
-  const isSensitive = isApi || isProtectedPortal;
+  const isAuthPage =
+    pathname === '/' ||
+    pathname === '/login' ||
+    pathname === '/setup' ||
+    pathname === '/accept-invite' ||
+    pathname === '/invite';
+  const noStore = isApi || isProtectedPortal || isAuthPage;
 
   const rawToken = request.cookies.get(config.sessionCookieName)?.value;
   const claims = rawToken
@@ -82,20 +90,15 @@ export async function middleware(request: NextRequest) {
     : null;
 
   if (pathname === '/') {
-    if (claims) {
-      const dest = claims.role === 'EMPLOYEE' ? '/employee' : '/admin';
-      return absoluteRedirect(request, dest);
+    if (!claims) {
+      return absoluteRedirect(request, '/login');
     }
-    return absoluteRedirect(request, '/login');
-  }
-
-  if (pathname === '/login' && claims) {
-    const dest = claims.role === 'EMPLOYEE' ? '/employee' : '/admin';
-    return absoluteRedirect(request, dest);
+    // Authenticated token routes through Server Component so DB revocation is verified cleanly
+    return applySecurityHeaders(NextResponse.next(), true);
   }
 
   if (isPublicPath(pathname)) {
-    return applySecurityHeaders(NextResponse.next(), isApi);
+    return applySecurityHeaders(NextResponse.next(), noStore);
   }
 
   if (!claims) {
@@ -121,7 +124,7 @@ export async function middleware(request: NextRequest) {
     return absoluteRedirect(request, '/employee', { error: 'forbidden' });
   }
 
-  return applySecurityHeaders(NextResponse.next(), isSensitive);
+  return applySecurityHeaders(NextResponse.next(), noStore);
 }
 
 export const config = {

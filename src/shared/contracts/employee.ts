@@ -83,6 +83,7 @@ export const CreateEmployeeSchema = z.object({
   sendInvite: z.boolean().default(true),
   createUserAccount: z.boolean().optional(),
   accountStatus: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
+  password: z.string().min(10).max(128).optional(),
   temporaryPassword: z.string().min(10).max(128).optional(),
   generateTemporaryPassword: z.boolean().optional(),
   requirePasswordChange: z.boolean().optional(),

@@ -132,6 +132,19 @@ async function main() {
     if (logoutRes.status !== 200) {
       throw new Error(`Logout failed with status ${logoutRes.status}`);
     }
+    const logoutSetCookie = logoutRes.headers.get('set-cookie') ?? '';
+    if (!logoutSetCookie.includes('__Host-ap_session=') || !logoutSetCookie.includes('Secure') || !logoutSetCookie.includes('Max-Age=0')) {
+      throw new Error(`Logout did not clear __Host-ap_session cleanly: ${logoutSetCookie}`);
+    }
+
+    // Verify stale cookie does not cause redirect loop on /login
+    const staleLoginRes = await fetch(`${baseUrl}/login`, {
+      headers: { Cookie: cookie },
+      redirect: 'manual',
+    });
+    if (staleLoginRes.status !== 200) {
+      throw new Error(`Expected /login with revoked cookie to return 200, got ${staleLoginRes.status}`);
+    }
 
     console.log(
       JSON.stringify(

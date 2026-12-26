@@ -1399,7 +1399,7 @@ export class AuthService {
       grantedPermissions: [...new Set(input.grantedPermissions)] as PermissionCapability[],
       revokedPermissions: [...new Set(input.revokedPermissions)] as PermissionCapability[],
       status: input.status ?? 'ACTIVE',
-      mustChangePassword: input.requirePasswordChange ?? true,
+      mustChangePassword: input.requirePasswordChange ?? Boolean(generatedTemp),
       passwordChangedAt: now,
       previousPasswordHashes: [],
       failedLoginCount: 0,

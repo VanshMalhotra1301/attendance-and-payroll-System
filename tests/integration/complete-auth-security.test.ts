@@ -6,6 +6,7 @@ import { DEMO_IDS } from '@infra/persistence/memory/seed';
 import { CryptoTotpService } from '@infra/security/totp';
 import { resetRateLimiterForTests } from '@/server/rate-limit';
 import { POST as loginPost } from '@/app/api/v1/auth/login/route';
+import { POST as logoutPost } from '@/app/api/v1/auth/logout/route';
 import { POST as mfaVerifyPost } from '@/app/api/v1/auth/mfa/verify-login/route';
 import { GET as meGet, PATCH as mePatch } from '@/app/api/v1/auth/me/route';
 import { POST as pwChangePost } from '@/app/api/v1/auth/password/change/route';
@@ -486,5 +487,90 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
       }),
     );
     expect(replayReset.status).toBe(422);
+  });
+
+  it('creates users and employees directly with admin-supplied custom passwords without temporary password redirect, and clears session cookie on logout', async () => {
+    const owner = await apiLogin('owner@bhawaniauto.local', 'Owner#2026!');
+    expect(owner.status).toBe(200);
+
+    // 1. User creation with custom password (mustChangePassword defaults false)
+    const userRes = await usersPost(
+      new Request('http://localhost/api/v1/users', {
+        method: 'POST',
+        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          email: 'custom.admin@bhawaniauto.local',
+          fullName: 'Custom Password Admin',
+          role: 'ADMIN',
+          password: 'CustomAdminPass#2026!',
+          generateTemporaryPassword: false,
+          requirePasswordChange: false,
+        }),
+      }),
+    );
+    expect(userRes.status).toBe(201);
+    const userJson = (await userRes.json()) as {
+      data: { user: { mustChangePassword: boolean }; temporaryPasswordOnce?: string };
+    };
+    expect(userJson.data.temporaryPasswordOnce).toBeUndefined();
+    expect(userJson.data.user.mustChangePassword).toBe(false);
+
+    const customUserLogin = await apiLogin('custom.admin@bhawaniauto.local', 'CustomAdminPass#2026!');
+    expect(customUserLogin.status).toBe(200);
+    expect(customUserLogin.json.data?.actor?.mustChangePassword).toBe(false);
+
+    // 2. Logout clears session in store and emits expired Set-Cookie header
+    const logoutRes = await logoutPost(
+      new Request('http://localhost/api/v1/auth/logout', {
+        method: 'POST',
+        headers: { cookie: customUserLogin.cookie },
+      }),
+    );
+    expect(logoutRes.status).toBe(200);
+    const logoutCookie = logoutRes.headers.get('set-cookie') ?? '';
+    expect(logoutCookie).toContain('ap_session=');
+    expect(logoutCookie).toContain('Max-Age=0');
+
+    // Revoked session is rejected on /api/v1/auth/me
+    const postLogoutMe = await meGet(
+      new Request('http://localhost/api/v1/auth/me', {
+        headers: { cookie: customUserLogin.cookie },
+      }),
+    );
+    expect(postLogoutMe.status).toBe(401);
+
+    // 3. Employee creation with custom password (mustChangePassword defaults false)
+    const empRes = await employeesPost(
+      new Request('http://localhost/api/v1/employees', {
+        method: 'POST',
+        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          employeeCode: 'BAP-310',
+          firstName: 'Custom',
+          lastName: 'Staff',
+          workEmail: 'custom.staff@bhawaniauto.local',
+          branchId: DEMO_IDS.bhawani.branchHq,
+          defaultShiftId: DEMO_IDS.bhawani.shiftGeneral,
+          employmentType: 'FULL_TIME',
+          joiningDate: '2026-12-26',
+          userRole: 'EMPLOYEE',
+          createUserAccount: true,
+          accountStatus: 'ACTIVE',
+          generateTemporaryPassword: false,
+          password: 'CustomStaffPass#2026!',
+          requirePasswordChange: false,
+          sendInvite: false,
+        }),
+      }),
+    );
+    expect(empRes.status).toBe(201);
+    const empJson = (await empRes.json()) as {
+      data: { temporaryPasswordOnce?: string };
+    };
+    expect(empJson.data.temporaryPasswordOnce).toBeUndefined();
+
+    const empCustomLogin = await apiLogin('custom.staff@bhawaniauto.local', 'CustomStaffPass#2026!');
+    expect(empCustomLogin.status).toBe(200);
+    expect(empCustomLogin.json.data?.actor?.mustChangePassword).toBe(false);
   });
 });

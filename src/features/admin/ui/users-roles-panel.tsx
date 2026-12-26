@@ -108,9 +108,9 @@ export function UsersRolesPanel({
   const [newEmail, setNewEmail] = useState('');
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<OrgRole>('EMPLOYEE');
-  const [generateTempPw, setGenerateTempPw] = useState(true);
   const [newPassword, setNewPassword] = useState('');
-  const [requirePwChange, setRequirePwChange] = useState(true);
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [requirePwChange, setRequirePwChange] = useState(false);
   const [newEmpId, setNewEmpId] = useState<string>('__none__');
   const [creating, setCreating] = useState(false);
 
@@ -132,9 +132,10 @@ export function UsersRolesPanel({
 
   // Reset Password Modal
   const [resetTarget, setResetTarget] = useState<UserRoleSummaryDto | null>(null);
-  const [resetMode, setResetMode] = useState<'GENERATE_TEMP' | 'SET_PASSWORD'>('GENERATE_TEMP');
+  const [resetMode, setResetMode] = useState<'GENERATE_TEMP' | 'SET_PASSWORD'>('SET_PASSWORD');
   const [resetNewPw, setResetNewPw] = useState('');
-  const [resetForceChange, setResetForceChange] = useState(true);
+  const [resetConfirmPw, setResetConfirmPw] = useState('');
+  const [resetForceChange, setResetForceChange] = useState(false);
   const [resetRevokeSessions, setResetRevokeSessions] = useState(true);
   const [resetting, setResetting] = useState(false);
 
@@ -228,6 +229,22 @@ export function UsersRolesPanel({
 
   async function handleCreateUser(e: FormEvent) {
     e.preventDefault();
+    if (newPassword.length < organisationSettings.minPasswordLength) {
+      toast({
+        title: 'Password too short',
+        description: `Password must be at least ${organisationSettings.minPasswordLength} characters.`,
+        variant: 'error',
+      });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      toast({
+        title: 'Passwords do not match',
+        description: 'Password and confirm password must match.',
+        variant: 'error',
+      });
+      return;
+    }
     setCreating(true);
     try {
       const res = await fetch('/api/v1/users', {
@@ -237,8 +254,8 @@ export function UsersRolesPanel({
           email: newEmail.trim().toLowerCase(),
           fullName: newName.trim(),
           role: newRole,
-          generateTemporaryPassword: generateTempPw,
-          ...(generateTempPw ? {} : { password: newPassword }),
+          generateTemporaryPassword: false,
+          password: newPassword,
           requirePasswordChange: requirePwChange,
           employeeId: newEmpId === '__none__' ? null : newEmpId,
         }),
@@ -252,20 +269,15 @@ export function UsersRolesPanel({
         return;
       }
       setUsers((prev) => [...prev, json.data!.user]);
-      if (json.data.temporaryPasswordOnce) {
-        setOneTimeTempBanner({
-          email: json.data.user.email,
-          tempPassword: json.data.temporaryPasswordOnce,
-          label: 'New User Temporary Password (Displayed Once)',
-        });
-      }
       setCreateOpen(false);
       setNewEmail('');
       setNewName('');
       setNewPassword('');
+      setConfirmNewPassword('');
+      setRequirePwChange(false);
       toast({
-        title: 'User Account Created & Active',
-        description: `${json.data.user.email} can sign in immediately without email verification.`,
+        title: 'User Account Created',
+        description: `${json.data.user.email} is active with the assigned password.`,
         variant: 'success',
       });
       void refreshActivity();
@@ -323,6 +335,14 @@ export function UsersRolesPanel({
   async function handleResetPassword(e: FormEvent) {
     e.preventDefault();
     if (!resetTarget) return;
+    if (resetMode === 'SET_PASSWORD' && resetNewPw !== resetConfirmPw) {
+      toast({
+        title: 'Passwords do not match',
+        description: 'New password and confirmation must match.',
+        variant: 'error',
+      });
+      return;
+    }
     setResetting(true);
     try {
       const res = await fetch(`/api/v1/users/${resetTarget.id}/reset-password`, {
@@ -355,6 +375,7 @@ export function UsersRolesPanel({
       }
       setResetTarget(null);
       setResetNewPw('');
+      setResetConfirmPw('');
       toast({ title: 'Password Reset Complete', variant: 'success' });
       void refreshActivity();
     } finally {
@@ -578,29 +599,35 @@ export function UsersRolesPanel({
                         </div>
                       </div>
 
-                      <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                        <input
-                          type="checkbox"
-                          checked={generateTempPw}
-                          onChange={(e) => setGenerateTempPw(e.target.checked)}
-                          className="h-4 w-4 rounded border-input"
+                      <div className="space-y-1">
+                        <Label htmlFor="cu-pw">
+                          Password (min {organisationSettings.minPasswordLength} chars)
+                        </Label>
+                        <PasswordInput
+                          id="cu-pw"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          placeholder="Enter account password"
+                          required
+                          minLength={organisationSettings.minPasswordLength}
                         />
-                        <span>Generate secure temporary password automatically (displayed once)</span>
-                      </label>
+                        <PasswordStrengthMeter
+                          password={newPassword}
+                          minLength={organisationSettings.minPasswordLength}
+                        />
+                      </div>
 
-                      {!generateTempPw && (
-                        <div className="space-y-1">
-                          <Label htmlFor="cu-pw">Initial Password (min 10 chars)</Label>
-                          <PasswordInput
-                            id="cu-pw"
-                            value={newPassword}
-                            onChange={(e) => setNewPassword(e.target.value)}
-                            required
-                            minLength={10}
-                          />
-                          <PasswordStrengthMeter password={newPassword} />
-                        </div>
-                      )}
+                      <div className="space-y-1">
+                        <Label htmlFor="cu-pw-confirm">Confirm Password</Label>
+                        <PasswordInput
+                          id="cu-pw-confirm"
+                          value={confirmNewPassword}
+                          onChange={(e) => setConfirmNewPassword(e.target.value)}
+                          placeholder="Re-enter account password"
+                          required
+                          minLength={organisationSettings.minPasswordLength}
+                        />
+                      </div>
 
                       <label className="flex items-center gap-2 text-xs text-muted-foreground">
                         <input
@@ -609,7 +636,7 @@ export function UsersRolesPanel({
                           onChange={(e) => setRequirePwChange(e.target.checked)}
                           className="h-4 w-4 rounded border-input"
                         />
-                        <span>Require password change on first login</span>
+                        <span>Require password change on next login</span>
                       </label>
 
                       <DialogFooter>
@@ -737,8 +764,10 @@ export function UsersRolesPanel({
                             variant="outline"
                             onClick={() => {
                               setResetTarget(u);
-                              setResetMode('GENERATE_TEMP');
+                              setResetMode('SET_PASSWORD');
                               setResetNewPw('');
+                              setResetConfirmPw('');
+                              setResetForceChange(false);
                             }}
                             className="gap-1 text-xs"
                           >
@@ -1063,23 +1092,41 @@ export function UsersRolesPanel({
               >
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="GENERATE_TEMP">Generate Secure Temporary Password (Shown Once)</SelectItem>
-                  <SelectItem value="SET_PASSWORD">Set Specific Replacement Password</SelectItem>
+                  <SelectItem value="SET_PASSWORD">Set Custom Password</SelectItem>
+                  <SelectItem value="GENERATE_TEMP">Generate Temporary Password</SelectItem>
                 </SelectContent>
               </Select>
             </div>
 
             {resetMode === 'SET_PASSWORD' && (
-              <div className="space-y-1">
-                <Label htmlFor="rp-admin-pw">New Password</Label>
-                <PasswordInput
-                  id="rp-admin-pw"
-                  value={resetNewPw}
-                  onChange={(e) => setResetNewPw(e.target.value)}
-                  required
-                />
-                <PasswordStrengthMeter password={resetNewPw} />
-              </div>
+              <>
+                <div className="space-y-1">
+                  <Label htmlFor="rp-admin-pw">New Password</Label>
+                  <PasswordInput
+                    id="rp-admin-pw"
+                    value={resetNewPw}
+                    onChange={(e) => setResetNewPw(e.target.value)}
+                    placeholder="Enter new password"
+                    required
+                    minLength={organisationSettings.minPasswordLength}
+                  />
+                  <PasswordStrengthMeter
+                    password={resetNewPw}
+                    minLength={organisationSettings.minPasswordLength}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="rp-admin-pw-confirm">Confirm New Password</Label>
+                  <PasswordInput
+                    id="rp-admin-pw-confirm"
+                    value={resetConfirmPw}
+                    onChange={(e) => setResetConfirmPw(e.target.value)}
+                    placeholder="Re-enter new password"
+                    required
+                    minLength={organisationSettings.minPasswordLength}
+                  />
+                </div>
+              </>
             )}
 
             <label className="flex items-center gap-2 text-xs text-muted-foreground">

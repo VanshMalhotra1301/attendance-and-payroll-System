@@ -187,7 +187,8 @@ export function AccountSecurityPortal({
       });
       await refreshSessions();
       if (forcePasswordChange || initialProfile.mustChangePassword) {
-        router.push(profile.role === 'EMPLOYEE' ? '/employee' : '/admin');
+        window.location.assign(profile.role === 'EMPLOYEE' ? '/employee' : '/admin');
+        return;
       }
       router.refresh();
     } finally {
@@ -212,8 +213,7 @@ export function AccountSecurityPortal({
         return;
       }
       if (isCurrent) {
-        router.push('/login');
-        router.refresh();
+        window.location.assign('/login');
         return;
       }
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
@@ -245,9 +245,12 @@ export function AccountSecurityPortal({
 
   async function logoutEverywhere() {
     await revokeAllOtherDevices();
-    await fetch('/api/v1/auth/logout', { method: 'POST' });
-    router.push('/login');
-    router.refresh();
+    await fetch('/api/v1/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    window.location.assign('/login');
   }
 
   async function beginMfaSetup() {

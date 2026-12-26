@@ -203,9 +203,10 @@ export class EmployeeService {
       if (!mgr) throw new AppError('NOT_FOUND', 'Reporting manager not found.');
     }
 
+    const suppliedPassword = input.password ?? input.temporaryPassword;
     const shouldDirectCreateUser =
       Boolean(input.createUserAccount) ||
-      Boolean(input.temporaryPassword) ||
+      Boolean(suppliedPassword) ||
       Boolean(input.generateTemporaryPassword);
     const assignedRole = input.userRole ?? 'EMPLOYEE';
 
@@ -240,9 +241,9 @@ export class EmployeeService {
       if (input.generateTemporaryPassword) {
         temporaryPasswordOnce = this.tokens.generateTemporaryPassword();
         resolvedPasswordHash = this.hasher.hash(temporaryPasswordOnce);
-      } else if (input.temporaryPassword) {
+      } else if (suppliedPassword) {
         const strength = evaluatePasswordStrength(
-          input.temporaryPassword,
+          suppliedPassword,
           settings?.minPasswordLength ?? 10,
         );
         if (!strength.meetsMinimum) {
@@ -251,10 +252,12 @@ export class EmployeeService {
             `Password does not meet complexity policy: ${strength.issues.join(', ')}.`,
           );
         }
-        resolvedPasswordHash = this.hasher.hash(input.temporaryPassword);
+        resolvedPasswordHash = this.hasher.hash(suppliedPassword);
       } else {
-        temporaryPasswordOnce = this.tokens.generateTemporaryPassword();
-        resolvedPasswordHash = this.hasher.hash(temporaryPasswordOnce);
+        throw new AppError(
+          'VALIDATION_ERROR',
+          'Password (minimum 10 characters) is required when creating a user login.',
+        );
       }
     }
 
@@ -344,7 +347,7 @@ export class EmployeeService {
             grantedPermissions: [],
             revokedPermissions: [],
             status: accountStatus,
-            mustChangePassword: input.requirePasswordChange ?? true,
+            mustChangePassword: input.requirePasswordChange ?? Boolean(temporaryPasswordOnce),
             passwordChangedAt: now,
             previousPasswordHashes: [],
             failedLoginCount: 0,
