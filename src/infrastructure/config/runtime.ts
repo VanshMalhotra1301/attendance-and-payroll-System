@@ -1,15 +1,41 @@
 export type AdapterMode = 'memory' | 'prisma';
 
-export interface RuntimeConfig {
-  readonly adapterMode: AdapterMode;
+export interface SessionSecurityConfig {
   readonly sessionCookieName: string;
   readonly sessionTtlSeconds: number;
   readonly sessionSigningSecret: string;
   readonly isProduction: boolean;
+}
+
+export interface RuntimeConfig extends SessionSecurityConfig {
+  readonly adapterMode: AdapterMode;
   readonly mockAuthAllowed: boolean;
 }
 
-const DEV_EPHEMERAL_FALLBACK = 'dev-only-mock-session-secret-replace-before-production-0001';
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
+
+const globalForDevSessionSecret = globalThis as typeof globalThis & {
+  __bhawaniDevEphemeralSecret?: string;
+};
+
+function createEphemeralDevSecret(): string {
+  if (!globalForDevSessionSecret.__bhawaniDevEphemeralSecret) {
+    const bytes = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(bytes);
+    globalForDevSessionSecret.__bhawaniDevEphemeralSecret = Array.from(bytes, (b) =>
+      b.toString(16).padStart(2, '0'),
+    ).join('');
+  }
+  return globalForDevSessionSecret.__bhawaniDevEphemeralSecret;
+}
+
+function resolveIsProduction(): boolean {
+  return (
+    process.env.NODE_ENV === 'production' ||
+    process.env.VERCEL_ENV === 'production' ||
+    process.env.APP_ENV === 'production'
+  );
+}
 
 /**
  * Demo/Mock auth is strictly restricted to non-production development & test environments.
@@ -31,11 +57,41 @@ export function assertMockAuthAllowed(): void {
   }
 }
 
+/**
+ * Edge Middleware & Node.js shared session-signing configuration.
+ * Reads SESSION_SIGNING_SECRET strictly from server-side environment without requiring database env vars.
+ */
+export function getSessionSecurityConfig(): SessionSecurityConfig {
+  const isProduction = resolveIsProduction();
+  const isNextBuildPhase = process.env.NEXT_PHASE === 'phase-production-build';
+  const rawSecret = process.env.SESSION_SIGNING_SECRET;
+  const envSecret = typeof rawSecret === 'string' ? rawSecret.trim() : undefined;
+
+  if (isProduction && (!envSecret || envSecret.length < 32) && !isNextBuildPhase) {
+    throw new Error(
+      'SECURITY_VIOLATION: SESSION_SIGNING_SECRET (>= 32 chars) is required in production.',
+    );
+  }
+
+  if (envSecret && envSecret.length < 32) {
+    throw new Error(
+      'SECURITY_VIOLATION: SESSION_SIGNING_SECRET (>= 32 chars) is required when configured.',
+    );
+  }
+
+  const sessionSigningSecret = envSecret || createEphemeralDevSecret();
+
+  return {
+    sessionCookieName: isProduction ? '__Host-ap_session' : 'ap_session',
+    sessionTtlSeconds: SESSION_TTL_SECONDS,
+    sessionSigningSecret,
+    isProduction,
+  };
+}
+
 export function getRuntimeConfig(): RuntimeConfig {
-  const isProduction =
-    process.env.NODE_ENV === 'production' ||
-    process.env.VERCEL_ENV === 'production' ||
-    process.env.APP_ENV === 'production';
+  const sessionConfig = getSessionSecurityConfig();
+  const isProduction = sessionConfig.isProduction;
   const mockAuthAllowed = isDemoModeAllowed();
   const isNextBuildPhase = process.env.NEXT_PHASE === 'phase-production-build';
 
@@ -64,18 +120,11 @@ export function getRuntimeConfig(): RuntimeConfig {
     throw new Error('DATABASE_URL is required when running in Prisma/Supabase mode.');
   }
 
-  const envSecret = process.env.SESSION_SIGNING_SECRET;
-  if (isProduction && (!envSecret || envSecret.length < 32) && !isNextBuildPhase) {
-    throw new Error(
-      'SECURITY_VIOLATION: SESSION_SIGNING_SECRET (>= 32 chars) is required in production.',
-    );
-  }
-
   return {
     adapterMode,
-    sessionCookieName: isProduction ? '__Host-ap_session' : 'ap_session',
-    sessionTtlSeconds: 60 * 60 * 24 * 7,
-    sessionSigningSecret: envSecret || DEV_EPHEMERAL_FALLBACK,
+    sessionCookieName: sessionConfig.sessionCookieName,
+    sessionTtlSeconds: sessionConfig.sessionTtlSeconds,
+    sessionSigningSecret: sessionConfig.sessionSigningSecret,
     isProduction,
     mockAuthAllowed,
   };

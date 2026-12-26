@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { getRuntimeConfig } from '@infra/config/runtime';
+import { getSessionSecurityConfig } from '@infra/config/runtime';
 import { verifySessionToken } from '@infra/security/session-token';
 
 const PUBLIC_PATHS = new Set([
@@ -68,7 +68,7 @@ function absoluteRedirect(
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const config = getRuntimeConfig();
+  const config = getSessionSecurityConfig();
   const isApi = pathname.startsWith('/api/');
   const isProtectedPortal =
     pathname.startsWith('/admin') ||

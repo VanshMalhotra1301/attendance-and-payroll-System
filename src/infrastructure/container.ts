@@ -354,17 +354,20 @@ export function createPrismaAppContainer(customClock?: Clock): AppContainer {
 const globalForContainer = globalThis as typeof globalThis & {
   __bhawaniContainer?: AppContainer;
   __bhawaniAdapterMode?: AdapterMode;
+  __bhawaniSigningSecret?: string;
 };
 
 export function getAppContainer(): AppContainer {
   const config = getRuntimeConfig();
   if (
     !globalForContainer.__bhawaniContainer ||
-    globalForContainer.__bhawaniAdapterMode !== config.adapterMode
+    globalForContainer.__bhawaniAdapterMode !== config.adapterMode ||
+    globalForContainer.__bhawaniSigningSecret !== config.sessionSigningSecret
   ) {
     globalForContainer.__bhawaniContainer =
       config.adapterMode === 'prisma' ? createPrismaAppContainer() : createAppContainer();
     globalForContainer.__bhawaniAdapterMode = config.adapterMode;
+    globalForContainer.__bhawaniSigningSecret = config.sessionSigningSecret;
   }
   return globalForContainer.__bhawaniContainer;
 }
@@ -375,8 +378,10 @@ export function resetAppContainerForTests(
   customStore?: InMemoryDatabaseSnapshot,
   customClock?: Clock,
 ): AppContainer {
+  const config = getRuntimeConfig();
   globalForContainer.__bhawaniContainer = createAppContainer(customStore, customClock);
   globalForContainer.__bhawaniAdapterMode = 'memory';
+  globalForContainer.__bhawaniSigningSecret = config.sessionSigningSecret;
   return globalForContainer.__bhawaniContainer;
 }
 

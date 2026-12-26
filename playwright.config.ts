@@ -1,4 +1,10 @@
+import { randomBytes } from 'node:crypto';
 import { defineConfig } from '@playwright/test';
+
+const e2eSessionSecret =
+  process.env.SESSION_SIGNING_SECRET && process.env.SESSION_SIGNING_SECRET.trim().length >= 32
+    ? process.env.SESSION_SIGNING_SECRET.trim()
+    : randomBytes(32).toString('hex');
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -19,6 +25,7 @@ export default defineConfig({
     env: {
       ADAPTER_MODE: 'memory',
       NODE_ENV: 'development',
+      SESSION_SIGNING_SECRET: e2eSessionSecret,
     },
   },
 });
