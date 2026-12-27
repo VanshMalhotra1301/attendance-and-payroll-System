@@ -102,8 +102,8 @@ describe('Phase 5 & 9 Integration: Day-Wise Attendance, QR Tokens, Corrections, 
     const clock = createMutableClock('2026-12-19T03:55:00.000Z');
     const container = createAppContainer(createSeededInMemoryStore(), clock);
 
-    const hrLogin = await container.services.auth.login(
-      { email: 'hr@bhawaniauto.local', password: 'HrManager#2026!' },
+    const adminLogin = await container.services.auth.login(
+      { email: 'admin@bhawaniauto.local', password: 'Admin#2026!' },
       { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p5_qr' },
     );
     const rahulLogin = await container.services.auth.login(
@@ -111,8 +111,8 @@ describe('Phase 5 & 9 Integration: Day-Wise Attendance, QR Tokens, Corrections, 
       { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p5_qr_r' },
     );
 
-    const { ctx: hrCtx } = await requirePermission('attendance:manage', {
-      rawToken: hrLogin.signedToken,
+    const { ctx: adminCtx } = await requirePermission('attendance:manage', {
+      rawToken: adminLogin.signedToken,
       container,
     });
     const { ctx: rahulCtx } = await requireEmployeeAccess({
@@ -124,7 +124,7 @@ describe('Phase 5 & 9 Integration: Day-Wise Attendance, QR Tokens, Corrections, 
       container.services.attendance.generateQrToken(rahulCtx, { ttlSeconds: 120 }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    const qr = await container.services.attendance.generateQrToken(hrCtx, {
+    const qr = await container.services.attendance.generateQrToken(adminCtx, {
       branchId: DEMO_IDS.bhawani.branchWh,
       punchType: 'CHECK_IN',
       ttlSeconds: 60,
@@ -252,17 +252,17 @@ describe('Phase 5 & 9 Integration: Day-Wise Attendance, QR Tokens, Corrections, 
   it('manages paid & unpaid leaves, balances, holidays/weekly offs exclusion & attendance sync', async () => {
     const container = createAppContainer(createSeededInMemoryStore());
 
-    const hrLogin = await container.services.auth.login(
-      { email: 'hr@bhawaniauto.local', password: 'HrManager#2026!' },
-      { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p5_lv_hr' },
+    const adminLogin = await container.services.auth.login(
+      { email: 'admin@bhawaniauto.local', password: 'Admin#2026!' },
+      { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p5_lv_admin' },
     );
     const rahulLogin = await container.services.auth.login(
       { email: 'rahul.sharma@bhawaniauto.local', password: 'Employee#2026!' },
       { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p5_lv_r' },
     );
 
-    const { ctx: hrCtx } = await requirePermission('leave:approve', {
-      rawToken: hrLogin.signedToken,
+    const { ctx: adminCtx } = await requirePermission('leave:approve', {
+      rawToken: adminLogin.signedToken,
       container,
     });
     const { ctx: rahulCtx } = await requireEmployeeAccess({
@@ -287,10 +287,10 @@ describe('Phase 5 & 9 Integration: Day-Wise Attendance, QR Tokens, Corrections, 
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    const approvedPaid = await container.services.leave.decideLeave(hrCtx, paidReq.id, {
+    const approvedPaid = await container.services.leave.decideLeave(adminCtx, paidReq.id, {
       decision: 'APPROVED',
       expectedVersion: paidReq.version,
-      reviewComment: 'Approved paid leave by HR',
+      reviewComment: 'Approved paid leave by Admin',
     });
     expect(approvedPaid.status).toBe('APPROVED');
 

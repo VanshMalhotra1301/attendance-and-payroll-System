@@ -327,7 +327,7 @@ export class AttendanceService {
     authorizePermission(
       ctx,
       'attendance:manage',
-      'Only Owner, Admin, or HR Manager (or explicitly granted roles) may manually edit attendance.',
+      'Only Owner or Admin (or explicitly granted staff) may manually edit attendance.',
     );
 
     const attendanceDate = asLocalDate(input.attendanceDate);

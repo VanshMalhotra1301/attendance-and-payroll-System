@@ -187,7 +187,7 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
                 </div>
               </div>
             ) : (
-              'Visible to Owner, Admin & Accounts Manager'
+              'Visible to Owner & Admin'
             )}
           </CardContent>
         </Card>
@@ -265,7 +265,7 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
             {!analytics.canViewPayrollMetrics ? (
               <EmptyState
                 title="Payroll Analytics Restricted"
-                description="Financial trends are only displayed to Owner, Admin, and Accounts Manager roles."
+                description="Financial trends are only displayed to Owner and Admin roles."
               />
             ) : analytics.payrollTrends.length === 0 ? (
               <EmptyState

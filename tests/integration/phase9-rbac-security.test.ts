@@ -24,7 +24,6 @@ import {
 } from '@/app/api/v1/employees/[id]/salary-packages/route';
 import { POST as manualAttendancePost } from '@/app/api/v1/attendance/manual/route';
 import { POST as bulkAttendancePost } from '@/app/api/v1/attendance/bulk/route';
-import { POST as leaveDecisionPost } from '@/app/api/v1/leaves/requests/[id]/decision/route';
 import { POST as payrollRunsPost, GET as payrollRunsGet } from '@/app/api/v1/payroll/runs/route';
 import { POST as payrollApprovePost } from '@/app/api/v1/payroll/runs/[id]/approve/route';
 import { POST as payrollFinalizePost } from '@/app/api/v1/payroll/runs/[id]/finalize/route';
@@ -139,17 +138,16 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     expect(adminEditOwnerBlocked.status).toBe(403);
   });
 
-  it('enforces HR_MANAGER & ACCOUNTS_MANAGER separation of duties, explicit OWNER grants & employee document security', async () => {
-    const hr = await apiLogin('hr@bhawaniauto.local', 'HrManager#2026!');
-    const accounts = await apiLogin('accounts@bhawaniauto.local', 'Accounts#2026!');
+  it('enforces unified ADMIN operational + payroll control, OWNER privilege separation & document upload security', async () => {
+    const admin = await apiLogin('admin@bhawaniauto.local', 'Admin#2026!');
     const owner = await apiLogin('owner@bhawaniauto.local', 'Owner#2026!');
 
-    // HR_MANAGER can upload safe PDF document, approve leave & mark bulk attendance, but is blocked from salary & payroll
+    // ADMIN uploads safe PDF document, blocks SVG XSS, and deletes doc
     const validPdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF').toString('base64');
     const docCreate = await empDocsPost(
       new Request(`http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/documents`, {
         method: 'POST',
-        headers: { cookie: hr.cookie, 'content-type': 'application/json' },
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
         body: JSON.stringify({
           title: 'Aadhaar Copy',
           category: 'ID_PROOF',
@@ -167,7 +165,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const badDoc = await empDocsPost(
       new Request(`http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/documents`, {
         method: 'POST',
-        headers: { cookie: hr.cookie, 'content-type': 'application/json' },
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
         body: JSON.stringify({
           title: 'XSS Vector',
           category: 'OTHER',
@@ -179,10 +177,9 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     );
     expect(badDoc.status).toBe(422);
 
-    // HR list documents succeeds; delete document succeeds
     const docsList = await empDocsGet(
       new Request(`http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/documents`, {
-        headers: { cookie: hr.cookie },
+        headers: { cookie: admin.cookie },
       }),
       { params: Promise.resolve({ id: DEMO_IDS.bhawani.empRahul }) },
     );
@@ -191,24 +188,24 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const docDel = await empDocDelete(
       new Request(
         `http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/documents/${createdDoc.data.id}`,
-        { method: 'DELETE', headers: { cookie: hr.cookie } },
+        { method: 'DELETE', headers: { cookie: admin.cookie } },
       ),
       { params: Promise.resolve({ id: DEMO_IDS.bhawani.empRahul, docId: createdDoc.data.id }) },
     );
     expect(docDel.status).toBe(200);
 
-    // HR blocked from reading salary history, revising salary, or accessing payroll runs/exports
+    // ADMIN can read & revise salary, run payroll, bulk mark attendance & review leaves
     expect(
       (
         await empSalaryGet(
           new Request(
             `http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/salary-packages`,
-            { headers: { cookie: hr.cookie } },
+            { headers: { cookie: admin.cookie } },
           ),
           { params: Promise.resolve({ id: DEMO_IDS.bhawani.empRahul }) },
         )
       ).status,
-    ).toBe(403);
+    ).toBe(200);
 
     expect(
       (
@@ -217,49 +214,11 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
             `http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/salary-packages`,
             {
               method: 'POST',
-              headers: { cookie: hr.cookie, 'content-type': 'application/json' },
-              body: JSON.stringify({ monthlyCtcMinor: 5000000, effectiveFrom: '2026-12-26' }),
-            },
-          ),
-          { params: Promise.resolve({ id: DEMO_IDS.bhawani.empRahul }) },
-        )
-      ).status,
-    ).toBe(403);
-
-    expect(
-      (
-        await payrollRunsGet(
-          new Request('http://localhost/api/v1/payroll/runs', { headers: { cookie: hr.cookie } }),
-        )
-      ).status,
-    ).toBe(403);
-
-    // HR employee read masks monthlySalaryMinor when salary read capability absent
-    const empProfileByHr = await empGet(
-      new Request(`http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}`, {
-        headers: { cookie: hr.cookie },
-      }),
-      { params: Promise.resolve({ id: DEMO_IDS.bhawani.empRahul }) },
-    );
-    expect(empProfileByHr.status).toBe(200);
-    const empJson = (await empProfileByHr.json()) as {
-      data: { monthlySalaryMinor: number | null };
-    };
-    expect(empJson.data.monthlySalaryMinor).toBeNull();
-
-    // ACCOUNTS_MANAGER can read & revise salary, list/create payroll runs, export payroll PDF, but CANNOT edit attendance or approve leave
-    expect(
-      (
-        await empSalaryPost(
-          new Request(
-            `http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/salary-packages`,
-            {
-              method: 'POST',
-              headers: { cookie: accounts.cookie, 'content-type': 'application/json' },
+              headers: { cookie: admin.cookie, 'content-type': 'application/json' },
               body: JSON.stringify({
                 monthlyCtcMinor: 4900000,
                 effectiveFrom: '2026-12-26',
-                reason: 'Accounts approved annual revision',
+                reason: 'Admin approved annual revision',
               }),
             },
           ),
@@ -270,10 +229,18 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
 
     expect(
       (
+        await payrollRunsGet(
+          new Request('http://localhost/api/v1/payroll/runs', { headers: { cookie: admin.cookie } }),
+        )
+      ).status,
+    ).toBe(200);
+
+    expect(
+      (
         await bulkAttendancePost(
           new Request('http://localhost/api/v1/attendance/bulk', {
             method: 'POST',
-            headers: { cookie: accounts.cookie, 'content-type': 'application/json' },
+            headers: { cookie: admin.cookie, 'content-type': 'application/json' },
             body: JSON.stringify({
               attendanceDate: '2026-12-24',
               status: 'PRESENT',
@@ -282,60 +249,28 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
           }),
         )
       ).status,
-    ).toBe(403);
-
-    expect(
-      (
-        await leaveDecisionPost(
-          new Request('http://localhost/api/v1/leaves/requests/00000000-0000-4000-8000-000000000001/decision', {
-            method: 'POST',
-            headers: { cookie: accounts.cookie, 'content-type': 'application/json' },
-            body: JSON.stringify({ decision: 'APPROVED', expectedVersion: 1 }),
-          }),
-          { params: Promise.resolve({ id: '00000000-0000-4000-8000-000000000001' }) },
-        )
-      ).status,
-    ).toBe(403);
-
-    // Owner explicitly grants 'attendance:manage' to Accounts Manager -> unlocks attendance editing after re-login
-    const grantRes = await userPatch(
-      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.accountsManager}`, {
-        method: 'PATCH',
-        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          grantedPermissions: ['attendance:manage'],
-          reason: 'Backup attendance coverage',
-        }),
-      }),
-      { params: Promise.resolve({ id: DEMO_IDS.users.accountsManager }) },
-    );
-    expect(grantRes.status).toBe(200);
-
-    // Old Accounts session invalid; re-login gets updated permissions
-    expect(
-      (
-        await payrollRunsGet(
-          new Request('http://localhost/api/v1/payroll/runs', { headers: { cookie: accounts.cookie } }),
-        )
-      ).status,
-    ).toBe(401);
-
-    const accountsReLogin = await apiLogin('accounts@bhawaniauto.local', 'Accounts#2026!');
-    expect(
-      (
-        await manualAttendancePost(
-          new Request('http://localhost/api/v1/attendance/manual', {
-            method: 'POST',
-            headers: { cookie: accountsReLogin.cookie, 'content-type': 'application/json' },
-            body: JSON.stringify({
-              employeeId: DEMO_IDS.bhawani.empRahul,
-              attendanceDate: '2026-12-24',
-              status: 'PRESENT',
-            }),
-          }),
-        )
-      ).status,
     ).toBe(200);
+
+    // ADMIN is blocked from Owner-only auth policy settings
+    const adminAuthPolicyBlocked = await settingsPatch(
+      new Request('http://localhost/api/v1/company/settings', {
+        method: 'PATCH',
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ maxFailedLoginAttempts: 10 }),
+      }),
+    );
+    expect(adminAuthPolicyBlocked.status).toBe(403);
+
+    // ADMIN cannot grant restricted Owner capabilities
+    const grantBlocked = await userPatch(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}`, {
+        method: 'PATCH',
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ grantedPermissions: ['audit:read'] }),
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.employee }) },
+    );
+    expect(grantBlocked.status).toBe(403);
 
     // Owner views immutable audit trail filtering by SALARY revision
     const auditSalary = await auditGet(

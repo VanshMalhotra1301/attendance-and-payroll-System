@@ -919,7 +919,7 @@ export function EmployeeProfileClient({
             <div className="flex items-center gap-3 rounded-lg border bg-muted/30 p-4 text-xs text-muted-foreground">
               <Lock className="h-4 w-4 shrink-0 text-amber-600" />
               <span>
-                Salary structure and compensation history are restricted to Owner and Accounts Manager roles (or requires explicit permission grant).
+                Salary structure and compensation history are restricted to Owner and Admin roles (or requires explicit permission grant).
               </span>
             </div>
           ) : salaryHistory.length === 0 ? (

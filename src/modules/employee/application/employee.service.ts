@@ -799,7 +799,7 @@ export class EmployeeService {
     authorizePermission(
       ctx,
       'employee:salary:write',
-      'Only Owner or Accounts Manager (or explicitly granted roles) may modify salary packages.',
+      'Only Owner or Admin (or explicitly granted staff) may modify salary packages.',
     );
 
     const employee = await this.employeeRepo.findById(ctx, employeeId);

@@ -35,7 +35,7 @@ describe('Phase 3 & 9 Integration: Single-Org Auth, Role Onboarding & Centralize
     expect(() => assertMockAuthAllowed()).toThrow(/SECURITY_VIOLATION/);
   });
 
-  it('enforces centralized RBAC guards for OWNER, ADMIN, HR_MANAGER, ACCOUNTS_MANAGER & EMPLOYEE', async () => {
+  it('enforces centralized RBAC guards for OWNER, ADMIN & EMPLOYEE', async () => {
     const container = createAppContainer(createSeededInMemoryStore());
 
     // 1. Unauthenticated rejected across guards
@@ -71,7 +71,7 @@ describe('Phase 3 & 9 Integration: Single-Org Auth, Role Onboarding & Centralize
       requireManagementAccess({ rawToken: empLogin.signedToken, container }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // 3. OWNER & HR & Accounts guards
+    // 3. OWNER & ADMIN guards
     const ownerLogin = await container.services.auth.login(
       { email: 'owner@bhawaniauto.local', password: 'Owner#2026!' },
       { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'g2' },
@@ -82,37 +82,43 @@ describe('Phase 3 & 9 Integration: Single-Org Auth, Role Onboarding & Centralize
     });
     expect(ownerGuard.actor.role).toBe('OWNER');
 
-    const hrLogin = await container.services.auth.login(
-      { email: 'hr@bhawaniauto.local', password: 'HrManager#2026!' },
+    const adminLogin = await container.services.auth.login(
+      { email: 'admin@bhawaniauto.local', password: 'Admin#2026!' },
       { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'g3' },
     );
-    await expect(
-      requirePermission('payroll:manage', { rawToken: hrLogin.signedToken, container }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const adminPayrollGuard = await requirePermission('payroll:manage', {
+      rawToken: adminLogin.signedToken,
+      container,
+    });
+    expect(adminPayrollGuard.actor.role).toBe('ADMIN');
+    const adminAttGuard = await requirePermission('attendance:manage', {
+      rawToken: adminLogin.signedToken,
+      container,
+    });
+    expect(adminAttGuard.actor.role).toBe('ADMIN');
 
-    const accLogin = await container.services.auth.login(
-      { email: 'accounts@bhawaniauto.local', password: 'Accounts#2026!' },
-      { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'g4' },
-    );
     await expect(
-      requirePermission('attendance:manage', { rawToken: accLogin.signedToken, container }),
+      requirePermission('audit:read', { rawToken: adminLogin.signedToken, container }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      requirePermission('backup:export', { rawToken: adminLogin.signedToken, container }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('issues employee invite, links employee-to-user on acceptance, and blocks token reuse', async () => {
     const container = createAppContainer(createSeededInMemoryStore());
-    const hrLogin = await container.services.auth.login(
-      { email: 'hr@bhawaniauto.local', password: 'HrManager#2026!' },
+    const adminLogin = await container.services.auth.login(
+      { email: 'admin@bhawaniauto.local', password: 'Admin#2026!' },
       { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'inv_1' },
     );
-    const hrPrincipal = await requirePermission('employee:manage', {
-      rawToken: hrLogin.signedToken,
+    const adminPrincipal = await requirePermission('employee:manage', {
+      rawToken: adminLogin.signedToken,
       container,
     });
 
-    const branches = await container.repositories.company.listBranches(hrPrincipal.ctx);
+    const branches = await container.repositories.company.listBranches(adminPrincipal.ctx);
 
-    const created = await container.services.employee.createEmployee(hrPrincipal.ctx, {
+    const created = await container.services.employee.createEmployee(adminPrincipal.ctx, {
       employeeCode: 'BAP-099',
       firstName: 'Neha',
       lastName: 'Kapoor',
@@ -176,33 +182,33 @@ describe('Phase 3 & 9 Integration: Single-Org Auth, Role Onboarding & Centralize
       container,
     });
 
-    const hrLogin = await container.services.auth.login(
-      { email: 'hr@bhawaniauto.local', password: 'HrManager#2026!' },
+    const adminLogin = await container.services.auth.login(
+      { email: 'admin@bhawaniauto.local', password: 'Admin#2026!' },
       { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'usr_2' },
     );
 
-    // Owner explicitly grants 'payroll:read_all' to HR Manager
+    // Owner explicitly grants 'audit:read' to Admin
     const updatedUser = await container.services.auth.updateUserRoleAndPermissions(
       ownerCtx,
-      DEMO_IDS.users.hrManager,
+      DEMO_IDS.users.admin,
       {
-        grantedPermissions: ['payroll:read_all'],
+        grantedPermissions: ['audit:read'],
         reason: 'Temporary month-end reconciliation visibility',
       },
     );
-    expect(updatedUser.effectivePermissions).toContain('payroll:read_all');
+    expect(updatedUser.effectivePermissions).toContain('audit:read');
 
-    // Prior HR session token must be invalidated by sessionVersion bump
+    // Prior Admin session token must be invalidated by sessionVersion bump
     await expect(
-      requireAuthenticatedUser({ rawToken: hrLogin.signedToken, container }),
+      requireAuthenticatedUser({ rawToken: adminLogin.signedToken, container }),
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
 
     // Re-logging in grants new capability
-    const hrRelogin = await container.services.auth.login(
-      { email: 'hr@bhawaniauto.local', password: 'HrManager#2026!' },
+    const adminRelogin = await container.services.auth.login(
+      { email: 'admin@bhawaniauto.local', password: 'Admin#2026!' },
       { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'usr_3' },
     );
-    expect(hrRelogin.actor.permissions).toContain('payroll:read_all');
+    expect(adminRelogin.actor.permissions).toContain('audit:read');
   });
 
   it('completes password reset and revokes prior active sessions', async () => {

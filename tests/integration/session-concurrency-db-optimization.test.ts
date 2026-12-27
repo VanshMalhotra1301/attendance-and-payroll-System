@@ -69,7 +69,8 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     resetRateLimiterForTests();
   });
 
-  it('supports simultaneous independent logins across all 5 roles without cross-session interference', async () => {
+  it('supports simultaneous independent logins across all 3 roles without cross-session interference', async () => {
+    expect(DEMO_ACCOUNTS).toHaveLength(3);
     const logins = await Promise.all(
       DEMO_ACCOUNTS.map((acc, idx) =>
         apiLoginAs(acc.email, acc.password, {
@@ -86,7 +87,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       expect(logins[i]!.setCookie.toLowerCase()).toContain('httponly');
     }
 
-    // Verify all 5 sessions resolve cleanly to their exact own actor identity simultaneously
+    // Verify all 3 sessions resolve cleanly to their exact own actor identity simultaneously
     const meResponses = await Promise.all(
       logins.map((l) =>
         meGet(
@@ -106,21 +107,21 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       expect(body.data.profile.role).toBe(DEMO_ACCOUNTS[i]!.role);
     }
 
-    // Logging out Accounts Manager leaves Owner, Admin, HR Manager, and Employee completely active
-    const logoutAccounts = await logoutPost(
+    // Logging out Admin leaves Owner and Employee completely active
+    const logoutAdmin = await logoutPost(
       new Request('http://localhost/api/v1/auth/logout', {
         method: 'POST',
-        headers: { cookie: logins[3]!.cookie },
+        headers: { cookie: logins[1]!.cookie },
       }),
     );
-    expect(logoutAccounts.status).toBe(200);
+    expect(logoutAdmin.status).toBe(200);
 
-    const accountsAfterLogout = await meGet(
-      new Request('http://localhost/api/v1/auth/me', { headers: { cookie: logins[3]!.cookie } }),
+    const adminAfterLogout = await meGet(
+      new Request('http://localhost/api/v1/auth/me', { headers: { cookie: logins[1]!.cookie } }),
     );
-    expect(accountsAfterLogout.status).toBe(401);
+    expect(adminAfterLogout.status).toBe(401);
 
-    for (const activeIdx of [0, 1, 2, 4]) {
+    for (const activeIdx of [0, 2]) {
       const stillAlive = await meGet(
         new Request('http://localhost/api/v1/auth/me', {
           headers: { cookie: logins[activeIdx]!.cookie },
@@ -138,17 +139,17 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       ip: '10.1.1.2',
     });
 
-    const empDesktop = await apiLoginAs(DEMO_ACCOUNTS[4].email, DEMO_ACCOUNTS[4].password, {
+    const empDesktop = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password, {
       ip: '10.1.1.51',
       userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/126.0',
       rememberMe: true,
     });
-    const empMobile = await apiLoginAs(DEMO_ACCOUNTS[4].email, DEMO_ACCOUNTS[4].password, {
+    const empMobile = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password, {
       ip: '10.1.1.52',
       userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Safari/604.1',
       rememberMe: false,
     });
-    const empTablet = await apiLoginAs(DEMO_ACCOUNTS[4].email, DEMO_ACCOUNTS[4].password, {
+    const empTablet = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password, {
       ip: '10.1.1.53',
       userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0',
       rememberMe: false,
@@ -272,7 +273,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
   });
 
   it('rejects expired sessions even if token has not been manually revoked', async () => {
-    const emp = await apiLoginAs(DEMO_ACCOUNTS[4].email, DEMO_ACCOUNTS[4].password);
+    const emp = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password);
     expect(emp.status).toBe(200);
 
     const container = getContainer();
@@ -294,14 +295,20 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
 
   it('enforces self password changes, Admin password resets, RBAC boundaries, and private cache headers', async () => {
     const owner = await apiLoginAs(DEMO_ACCOUNTS[0].email, DEMO_ACCOUNTS[0].password);
-    const hr = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password);
+    const admin = await apiLoginAs(DEMO_ACCOUNTS[1].email, DEMO_ACCOUNTS[1].password);
+    const emp = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password);
 
-    // HR Manager cannot generate payroll runs or read payslip lists directly via RBAC
-    const hrPayrollRes = await payrollRunsGet(
-      new Request('http://localhost/api/v1/payroll/runs', { headers: { cookie: hr.cookie } }),
+    // Admin accesses payroll runs cleanly; Employee is blocked via RBAC
+    const adminPayrollRes = await payrollRunsGet(
+      new Request('http://localhost/api/v1/payroll/runs', { headers: { cookie: admin.cookie } }),
     );
-    expect(hrPayrollRes.status).toBe(403);
-    expect(hrPayrollRes.headers.get('cache-control')).toContain('no-store');
+    expect(adminPayrollRes.status).toBe(200);
+
+    const empPayrollRes = await payrollRunsGet(
+      new Request('http://localhost/api/v1/payroll/runs', { headers: { cookie: emp.cookie } }),
+    );
+    expect(empPayrollRes.status).toBe(403);
+    expect(empPayrollRes.headers.get('cache-control')).toContain('no-store');
 
     // Owner resets employee password using custom password and forces change on first login
     const resetRes = await userResetPwPost(
@@ -320,7 +327,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     expect(resetRes.status).toBe(200);
 
     // Employee immediately logs in (zero email verification) with mustChangePassword=true
-    const firstLogin = await apiLoginAs(DEMO_ACCOUNTS[4].email, 'CustomReset#2027!');
+    const firstLogin = await apiLoginAs(DEMO_ACCOUNTS[2].email, 'CustomReset#2027!');
     expect(firstLogin.status).toBe(200);
     expect(firstLogin.json.data?.actor?.mustChangePassword).toBe(true);
 

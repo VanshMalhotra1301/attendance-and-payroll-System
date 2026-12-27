@@ -11,36 +11,27 @@ import { redactSensitiveData } from '@shared/security/error-sanitizer';
 import { RATE_LIMIT_POLICIES, SlidingWindowRateLimiter } from '@infra/security/rate-limiter';
 
 describe('Phase 9 Unit: RBAC Matrix, File Upload Validation, Error Sanitization & Rate Limiter', () => {
-  it('enforces 5-role capability boundaries and explicit grant/revoke overrides', () => {
+  it('enforces 3-role capability boundaries and explicit grant/revoke overrides', () => {
+    expect(Object.keys(ROLE_PERMISSION_MATRIX).sort()).toEqual(['ADMIN', 'EMPLOYEE', 'OWNER']);
     expect(ROLE_PERMISSION_MATRIX.OWNER).toEqual(ALL_PERMISSIONS);
 
-    // Admin has operational & authorized payroll permissions, but NOT Owner governance
+    // Admin has complete combined operational, HR, attendance, leave & payroll capabilities, NOT Owner-only controls
     const adminPerms = resolveEffectivePermissions('ADMIN');
     const adminSubject = { role: 'ADMIN' as const, permissions: adminPerms };
+    expect(hasPermission(adminSubject, 'employee:manage')).toBe(true);
+    expect(hasPermission(adminSubject, 'attendance:manage')).toBe(true);
+    expect(hasPermission(adminSubject, 'leave:approve')).toBe(true);
     expect(hasPermission(adminSubject, 'payroll:manage')).toBe(true);
     expect(hasPermission(adminSubject, 'payroll:payments:manage')).toBe(true);
-    expect(hasPermission(adminSubject, 'attendance:manage')).toBe(true);
+    expect(hasPermission(adminSubject, 'payroll:advances:manage')).toBe(true);
+    expect(hasPermission(adminSubject, 'employee:salary:read_all')).toBe(true);
+    expect(hasPermission(adminSubject, 'employee:salary:write')).toBe(true);
+    expect(hasPermission(adminSubject, 'reports:employee:read')).toBe(true);
+    expect(hasPermission(adminSubject, 'reports:payroll:read')).toBe(true);
+    expect(hasPermission(adminSubject, 'users:employees:manage')).toBe(true);
     expect(hasPermission(adminSubject, 'users:manage')).toBe(false);
+    expect(hasPermission(adminSubject, 'audit:read')).toBe(false);
     expect(hasPermission(adminSubject, 'backup:export')).toBe(false);
-
-    // HR Manager has HR & attendance capabilities, NOT payroll or salary
-    const hrPerms = resolveEffectivePermissions('HR_MANAGER');
-    const hrSubject = { role: 'HR_MANAGER' as const, permissions: hrPerms };
-    expect(hasPermission(hrSubject, 'employee:manage')).toBe(true);
-    expect(hasPermission(hrSubject, 'attendance:manage')).toBe(true);
-    expect(hasPermission(hrSubject, 'leave:approve')).toBe(true);
-    expect(hasPermission(hrSubject, 'payroll:manage')).toBe(false);
-    expect(hasPermission(hrSubject, 'employee:salary:read_all')).toBe(false);
-    expect(hasPermission(hrSubject, 'employee:salary:write')).toBe(false);
-
-    // Accounts Manager has payroll/payments/advances/salary capabilities, NOT attendance edits
-    const accPerms = resolveEffectivePermissions('ACCOUNTS_MANAGER');
-    const accSubject = { role: 'ACCOUNTS_MANAGER' as const, permissions: accPerms };
-    expect(hasPermission(accSubject, 'payroll:manage')).toBe(true);
-    expect(hasPermission(accSubject, 'payroll:payments:manage')).toBe(true);
-    expect(hasPermission(accSubject, 'payroll:advances:manage')).toBe(true);
-    expect(hasPermission(accSubject, 'reports:payroll:read')).toBe(true);
-    expect(hasPermission(accSubject, 'attendance:manage')).toBe(false);
 
     // Employee has only self-service capabilities
     const empPerms = resolveEffectivePermissions('EMPLOYEE');

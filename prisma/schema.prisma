@@ -18,8 +18,6 @@ datasource db {
 enum OrgRole {
   OWNER
   ADMIN
-  HR_MANAGER
-  ACCOUNTS_MANAGER
   EMPLOYEE
 }
 

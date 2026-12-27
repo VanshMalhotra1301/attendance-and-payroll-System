@@ -163,7 +163,7 @@ describe('Phase 8 & 9 Integration: Admin Analytics, 10 Reports, Exports & Role S
     expect(pdfText).toContain('BAP-002');
   });
 
-  it('masks payroll metrics/reports for HR Manager and blocks EMPLOYEE accounts from all analytics & exports', async () => {
+  it('grants ADMIN full attendance & payroll reporting while blocking EMPLOYEE accounts from analytics & exports', async () => {
     const container = createAppContainer(createSeededInMemoryStore());
     const config = getRuntimeConfig();
 
@@ -171,36 +171,31 @@ describe('Phase 8 & 9 Integration: Admin Analytics, 10 Reports, Exports & Role S
       { email: 'rahul.sharma@bhawaniauto.local', password: 'Employee#2026!' },
       { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p8_sec_e' },
     );
-    const hrLogin = await container.services.auth.login(
-      { email: 'hr@bhawaniauto.local', password: 'HrManager#2026!' },
-      { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p8_sec_hr' },
+    const adminLogin = await container.services.auth.login(
+      { email: 'admin@bhawaniauto.local', password: 'Admin#2026!' },
+      { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p8_sec_adm' },
     );
 
     const { ctx: rahulCtx } = await requireEmployeeAccess({
       rawToken: rahulLogin.signedToken,
       container,
     });
-    const { ctx: hrCtx } = await requirePermission('reports:employee:read', {
-      rawToken: hrLogin.signedToken,
+    const { ctx: adminCtx } = await requirePermission('reports:payroll:read', {
+      rawToken: adminLogin.signedToken,
       container,
     });
 
-    // HR Manager analytics masks financial payroll KPIs & trends
-    const hrAnalytics = await container.services.reporting.getAdminAnalytics(hrCtx, {});
-    expect(hrAnalytics.canViewPayrollMetrics).toBe(false);
-    expect(hrAnalytics.kpis.monthlyPayrollExpenseMinor).toBeNull();
-    expect(hrAnalytics.payrollTrends).toEqual([]);
+    // Admin sees both attendance and payroll analytics/reports, while Owner-only audit logs are masked
+    const adminAnalytics = await container.services.reporting.getAdminAnalytics(adminCtx, {});
+    expect(adminAnalytics.canViewPayrollMetrics).toBe(true);
+    expect(adminAnalytics.kpis.monthlyPayrollExpenseMinor).not.toBeNull();
+    expect(adminAnalytics.payrollTrends.length).toBeGreaterThanOrEqual(2);
+    expect(adminAnalytics.recentActivity).toEqual([]);
 
-    // HR Manager cannot run or export payroll reports
-    await expect(
-      container.services.reporting.runReport(hrCtx, 'MONTHLY_PAYROLL', {}),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(
-      container.services.reporting.exportReport(hrCtx, 'SALARY_HISTORY', 'csv', {}),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const payrollRep = await container.services.reporting.runReport(adminCtx, 'MONTHLY_PAYROLL', {});
+    expect(payrollRep.rows.length).toBeGreaterThanOrEqual(1);
 
-    // HR Manager can run & export employee directory without exposing salary figures
-    const empDir = await container.services.reporting.runReport(hrCtx, 'EMPLOYEE_DIRECTORY', {});
+    const empDir = await container.services.reporting.runReport(adminCtx, 'EMPLOYEE_DIRECTORY', {});
     expect(empDir.rows.length).toBeGreaterThanOrEqual(3);
 
     // Employee blocked from analytics, reports, exports & /admin/reports URL

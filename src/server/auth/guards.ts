@@ -138,7 +138,7 @@ export async function requireManagementAccess(
   if (!isManagementRole(principal.context.role)) {
     throw new AppError(
       'FORBIDDEN',
-      'Management portal access requires Owner, Admin, HR Manager, or Accounts Manager role.',
+      'Management portal access requires Owner or Admin role.',
     );
   }
   return principal;

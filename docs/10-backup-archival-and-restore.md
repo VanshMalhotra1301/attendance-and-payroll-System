@@ -14,9 +14,9 @@ Authorised personnel can export human-readable reports and records from `/admin/
 | Employee Directory | `reports:employee:read` + `reports:export` | CSV, XLSX, PDF | Excludes salary figures unless actor also holds salary read rights. |
 | Daily & Monthly Attendance | `reports:employee:read` + `reports:export` | CSV, XLSX, PDF | Scoped strictly to Bhawani Auto Parts records; preserves separated staff history. |
 | Employee-Wise Attendance / Late / Overtime / Leave | `reports:employee:read` + `reports:export` | CSV, XLSX, PDF | Evaluated in `Asia/Kolkata`. |
-| Monthly Payroll & Payslip Register | `reports:payroll:read` + `reports:export` | CSV, XLSX, PDF | Restricted strictly to `OWNER` and `ACCOUNTS_MANAGER` (blocked for `HR_MANAGER`). |
-| Salary Payments & Settlement History | `reports:payroll:read` + `reports:export` | CSV, XLSX, PDF | Restricted to `OWNER` / `ACCOUNTS_MANAGER`. |
-| Employee Advances & Recoveries | `reports:payroll:read` + `reports:export` | CSV, XLSX, PDF | Restricted to `OWNER` / `ACCOUNTS_MANAGER`. |
+| Monthly Payroll & Payslip Register | `reports:payroll:read` + `reports:export` | CSV, XLSX, PDF | Restricted strictly to `OWNER` and `ADMIN` (blocked for `EMPLOYEE`). |
+| Salary Payments & Settlement History | `reports:payroll:read` + `reports:export` | CSV, XLSX, PDF | Restricted to `OWNER` / `ADMIN`. |
+| Employee Advances & Recoveries | `reports:payroll:read` + `reports:export` | CSV, XLSX, PDF | Restricted to `OWNER` / `ADMIN`. |
 | Salary Structure History | `reports:payroll:read` + `reports:export` | CSV, XLSX, PDF | Full revision timeline (`effectiveFrom` / `effectiveTo`). |
 | Organisation Read-Only JSON Backup Snapshot | `backup:export` (**OWNER only**) | Checksummed JSON (`GET /api/v1/backups/export`) | Automatically strips password hashes, reset tokens, and session secrets; attaches `X-Backup-Checksum-Sha256`. |
 

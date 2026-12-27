@@ -361,7 +361,7 @@ export class ReportingService {
       authorizePermission(
         ctx,
         'reports:payroll:read',
-        'Access to sensitive payroll & salary reports is restricted to Owner and Accounts Manager.',
+        'Access to sensitive payroll & salary reports is restricted to Owner and Admin.',
       );
     } else {
       authorizeAnyPermission(

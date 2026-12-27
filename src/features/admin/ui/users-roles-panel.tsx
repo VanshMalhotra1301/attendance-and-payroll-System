@@ -50,13 +50,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@components/ui/tabs';
 import { useToast } from '@components/ui/toast';
 import { PasswordInput, PasswordStrengthMeter } from '@features/auth/ui/password-field';
 
-const ALL_ROLES: readonly OrgRole[] = [
-  'OWNER',
-  'ADMIN',
-  'HR_MANAGER',
-  'ACCOUNTS_MANAGER',
-  'EMPLOYEE',
-];
+const ALL_ROLES: readonly OrgRole[] = ['OWNER', 'ADMIN', 'EMPLOYEE'];
 
 export interface UsersRolesPanelProps {
   initialUsers: readonly UserRoleSummaryDto[];

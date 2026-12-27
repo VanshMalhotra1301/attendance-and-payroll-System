@@ -8,8 +8,6 @@ export const DEMO_IDS = {
     owner: '20000000-0000-4000-8000-000000000001',
     admin: '20000000-0000-4000-8000-000000000002',
     employee: '20000000-0000-4000-8000-000000000003',
-    hrManager: '20000000-0000-4000-8000-000000000004',
-    accountsManager: '20000000-0000-4000-8000-000000000005',
   },
   bhawani: {
     branchHq: '40000000-0000-4000-8000-000000000001',
@@ -38,25 +36,11 @@ export const DEMO_ACCOUNTS = [
     scope: 'Complete system access, users & roles, payroll, audit logs & backups',
   },
   {
-    label: 'Operations Admin',
+    label: 'Admin (Operations & Payroll)',
     email: 'admin@bhawaniauto.local',
     password: 'Admin#2026!',
     role: 'ADMIN' as const,
-    scope: 'Employees, attendance, leaves, operational settings & authorised reports',
-  },
-  {
-    label: 'HR Manager',
-    email: 'hr@bhawaniauto.local',
-    password: 'HrManager#2026!',
-    role: 'HR_MANAGER' as const,
-    scope: 'Employee onboarding/profiles, shifts, attendance & leaves (payroll restricted)',
-  },
-  {
-    label: 'Accounts Manager',
-    email: 'accounts@bhawaniauto.local',
-    password: 'Accounts#2026!',
-    role: 'ACCOUNTS_MANAGER' as const,
-    scope: 'Payroll runs, payments, advances & salary reports (attendance edits restricted)',
+    scope: 'Employees, day-wise attendance, leaves, payroll runs, payments & reports',
   },
   {
     label: 'Employee Self-Service (Rahul)',
@@ -74,8 +58,6 @@ function getSeedHashes(): Record<string, string> {
     cachedSeedHashes = {
       owner: hasher.hash('Owner#2026!'),
       admin: hasher.hash('Admin#2026!'),
-      hrManager: hasher.hash('HrManager#2026!'),
-      accountsManager: hasher.hash('Accounts#2026!'),
       employee: hasher.hash('Employee#2026!'),
     };
   }
@@ -123,7 +105,7 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
     updatedAt: now,
   };
 
-  // 2. Staff Users (All 5 Roles)
+  // 2. Staff Users (3 Roles: OWNER, ADMIN, EMPLOYEE)
   const seedUsers = [
     {
       id: DEMO_IDS.users.owner,
@@ -139,22 +121,6 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
       passwordHash: hashes.admin!,
       fullName: 'Sandeep Verma',
       role: 'ADMIN' as const,
-      employeeId: null,
-    },
-    {
-      id: DEMO_IDS.users.hrManager,
-      email: 'hr@bhawaniauto.local',
-      passwordHash: hashes.hrManager!,
-      fullName: 'Meera Nair',
-      role: 'HR_MANAGER' as const,
-      employeeId: null,
-    },
-    {
-      id: DEMO_IDS.users.accountsManager,
-      email: 'accounts@bhawaniauto.local',
-      passwordHash: hashes.accountsManager!,
-      fullName: 'Rohan Joshi',
-      role: 'ACCOUNTS_MANAGER' as const,
       employeeId: null,
     },
     {
@@ -398,7 +364,7 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
     sizeBytes: samplePdfBytes.length,
     checksumSha256: '4b9c8a0f6d13f6e49e13d76d8816c3e2680c17f3a15c1a04a5a4cfcc535f48f0',
     dataUrl: `data:application/pdf;base64,${Buffer.from(samplePdfBytes).toString('base64')}`,
-    uploadedByUserId: DEMO_IDS.users.hrManager,
+    uploadedByUserId: DEMO_IDS.users.admin,
     uploadedAt: now,
   });
 
@@ -891,7 +857,7 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
     referenceNumber: 'UTR-BAP-20261104-001',
     paidAt: new Date('2026-11-04T09:00:00.000Z'),
     failureReason: null,
-    processedByUserId: DEMO_IDS.users.accountsManager,
+    processedByUserId: DEMO_IDS.users.admin,
     version: 2,
     createdAt: new Date('2026-11-04T09:00:00.000Z'),
     updatedAt: now,
@@ -916,7 +882,7 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
     paidAt: new Date('2026-12-05T09:30:00.000Z'),
     voidReason: null,
     version: 5,
-    createdByUserId: DEMO_IDS.users.accountsManager,
+    createdByUserId: DEMO_IDS.users.admin,
     createdAt: now,
     updatedAt: now,
   });
@@ -1044,7 +1010,7 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
     referenceNumber: 'UTR-BAP-20261205-001',
     paidAt: new Date('2026-12-05T09:30:00.000Z'),
     failureReason: null,
-    processedByUserId: DEMO_IDS.users.accountsManager,
+    processedByUserId: DEMO_IDS.users.admin,
     version: 2,
     createdAt: now,
     updatedAt: now,
@@ -1060,7 +1026,7 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
     remainingBalanceMinor: 800000n,
     reason: 'Medical family emergency advance',
     status: 'REPAYING',
-    approvedByUserId: DEMO_IDS.users.accountsManager,
+    approvedByUserId: DEMO_IDS.users.admin,
     approvedAt: new Date('2026-10-20T09:00:00.000Z'),
     disbursedAt: new Date('2026-10-21T11:00:00.000Z'),
     disbursementRef: 'ADV-BAP-1001',
@@ -1112,8 +1078,8 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
     {
       id: '90000000-0000-4000-8000-000000000003',
       module: 'PAYMENTS',
-      actorUserId: DEMO_IDS.users.accountsManager,
-      actorRole: 'ACCOUNTS_MANAGER',
+      actorUserId: DEMO_IDS.users.admin,
+      actorRole: 'ADMIN',
       action: 'SALARY_PAYMENT_RECORDED',
       entityType: 'SalaryPayment',
       entityId: '60000000-0000-4000-8000-000000000531',

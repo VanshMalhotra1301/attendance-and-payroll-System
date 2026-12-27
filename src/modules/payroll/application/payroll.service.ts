@@ -86,7 +86,7 @@ export class PayrollService {
   }
 
   async createPolicy(ctx: OrgContext, input: CreatePayrollPolicyRequest): Promise<PayrollPolicyDto> {
-    authorizeAnyPermission(ctx, ['payroll:manage', 'org:settings:write'], 'Only Owner or Accounts Manager may configure payroll policies.');
+    authorizeAnyPermission(ctx, ['payroll:manage', 'org:settings:write'], 'Only Owner or Admin may configure payroll policies.');
 
     const now = this.clock.now();
     const existing = await this.payrollRepo.listPolicies(ctx);
@@ -150,7 +150,7 @@ export class PayrollService {
     policyId: string,
     input: UpdatePayrollPolicyRequest,
   ): Promise<PayrollPolicyDto> {
-    authorizeAnyPermission(ctx, ['payroll:manage', 'org:settings:write'], 'Only Owner or Accounts Manager may update payroll policies.');
+    authorizeAnyPermission(ctx, ['payroll:manage', 'org:settings:write'], 'Only Owner or Admin may update payroll policies.');
 
     const existing = await this.payrollRepo.findPolicyById(ctx, policyId);
     if (!existing) {
@@ -238,7 +238,7 @@ export class PayrollService {
     ctx: OrgContext,
     input: CreateSalaryComponentRequest,
   ): Promise<SalaryComponentDto> {
-    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Accounts Manager may create salary components.');
+    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Admin may create salary components.');
 
     const existing = await this.payrollRepo.listSalaryComponents(ctx);
     if (existing.some((c) => c.code === input.code)) {
@@ -293,7 +293,7 @@ export class PayrollService {
     ctx: OrgContext,
     pagination: PaginationParams,
   ): Promise<PaginatedResult<PayrollRunDto>> {
-    authorizeAnyPermission(ctx, ['payroll:manage', 'payroll:read_all'], 'Only Owner or Accounts Manager may access payroll runs.');
+    authorizeAnyPermission(ctx, ['payroll:manage', 'payroll:read_all'], 'Only Owner or Admin may access payroll runs.');
 
     const [page, policies, allPayments] = await Promise.all([
       this.payrollRepo.listRuns(ctx, pagination),
@@ -318,7 +318,7 @@ export class PayrollService {
   }
 
   async getRunDetail(ctx: OrgContext, runId: string): Promise<PayrollRunDetailDto> {
-    authorizeAnyPermission(ctx, ['payroll:manage', 'payroll:read_all'], 'Only Owner or Accounts Manager may inspect payroll run details.');
+    authorizeAnyPermission(ctx, ['payroll:manage', 'payroll:read_all'], 'Only Owner or Admin may inspect payroll run details.');
 
     const run = await this.payrollRepo.findRunById(ctx, runId);
     if (!run) {
@@ -363,7 +363,7 @@ export class PayrollService {
     ctx: OrgContext,
     input: CreatePayrollRunRequest,
   ): Promise<PayrollRunDetailDto> {
-    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Accounts Manager may generate payroll runs.');
+    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Admin may generate payroll runs.');
 
     const existingActive = await this.payrollRepo.findActiveRunByPeriod(
       ctx,
@@ -440,7 +440,7 @@ export class PayrollService {
     runId: string,
     input: { expectedVersion: number },
   ): Promise<PayrollRunDetailDto> {
-    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Accounts Manager may calculate payroll runs.');
+    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Admin may calculate payroll runs.');
 
     const run = await this.payrollRepo.findRunById(ctx, runId);
     if (!run) {
@@ -705,7 +705,7 @@ export class PayrollService {
     entryId: string,
     input: AdjustPayrollEntryRequest,
   ): Promise<PayrollRunDetailDto> {
-    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Accounts Manager may add payroll bonuses or deductions.');
+    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Admin may add payroll bonuses or deductions.');
 
     const entry = await this.payrollRepo.findEntryById(ctx, entryId);
     if (!entry) {
@@ -821,7 +821,7 @@ export class PayrollService {
     targetStatus: PayrollRunStatus,
     input: PayrollTransitionRequest,
   ): Promise<PayrollRunDetailDto> {
-    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Accounts Manager may approve or finalize payroll runs.');
+    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Admin may approve or finalize payroll runs.');
 
     const run = await this.payrollRepo.findRunById(ctx, runId);
     if (!run) {
@@ -1185,7 +1185,7 @@ export class PayrollService {
     ctx: OrgContext,
     input: RecordSalaryPaymentRequest,
   ): Promise<SalaryPaymentDto> {
-    authorizePermission(ctx, 'payroll:payments:manage', 'Only Owner or Accounts Manager may record salary payments.');
+    authorizePermission(ctx, 'payroll:payments:manage', 'Only Owner or Admin may record salary payments.');
 
     const trimmedIdem = input.idempotencyKey?.trim();
     if (trimmedIdem) {
@@ -1359,7 +1359,7 @@ export class PayrollService {
     ctx: OrgContext,
     payrollRunId: string,
   ): Promise<readonly SalaryPaymentDto[]> {
-    authorizeAnyPermission(ctx, ['payroll:payments:manage', 'payroll:read_all'], 'Only Owner or Accounts Manager may inspect run salary payments.');
+    authorizeAnyPermission(ctx, ['payroll:payments:manage', 'payroll:read_all'], 'Only Owner or Admin may inspect run salary payments.');
     return this.listSalaryPayments(ctx, { payrollRunId });
   }
 
@@ -1549,7 +1549,7 @@ export class PayrollService {
     advanceId: string,
     input: AdvanceDecisionRequest,
   ): Promise<EmployeeAdvanceDto> {
-    authorizePermission(ctx, 'payroll:advances:manage', 'Only Owner or Accounts Manager may approve or disburse advances.');
+    authorizePermission(ctx, 'payroll:advances:manage', 'Only Owner or Admin may approve or disburse advances.');
 
     const adv = await this.payrollRepo.findAdvanceById(ctx, advanceId);
     if (!adv) {

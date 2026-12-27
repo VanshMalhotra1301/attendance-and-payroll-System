@@ -124,7 +124,7 @@ Legend: **Platform** = All tenants (control-plane metadata only) | **Company** =
 | **Audit & Reports** | | | | |
 | View Company Audit Logs & Export Reports | `audit:read` / `reports:export` | — | Company | — |
 
-*\*Note on Policy Extensibility:* Authorization checks in the Application layer execute via a central `authorize(actor, capability, targetResource?)` policy engine rather than scattered `if (role === 'COMPANY_ADMIN')` checks. This enables adding sub-roles (e.g., `PAYROLL_OFFICER`, `HR_MANAGER`, or direct-report `MANAGER`) in future phases without touching endpoints.
+*\*Note on Policy Extensibility:* Authorization checks in the Application layer execute via a central `authorize(actor, capability, targetResource?)` policy engine rather than scattered `if (role === 'ADMIN')` checks, enforcing clean 3-role boundaries (`OWNER`, `ADMIN`, `EMPLOYEE`) and capability overrides across all endpoints.
 
 ---
 

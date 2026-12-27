@@ -1,6 +1,6 @@
 import { AppError } from '@shared/kernel/errors';
 
-export type OrgRole = 'OWNER' | 'ADMIN' | 'HR_MANAGER' | 'ACCOUNTS_MANAGER' | 'EMPLOYEE';
+export type OrgRole = 'OWNER' | 'ADMIN' | 'EMPLOYEE';
 
 export const ALL_PERMISSIONS = [
   'users:manage',
@@ -50,7 +50,7 @@ export const PERMISSION_LABELS: Record<PermissionCapability, string> = {
   'leave:approve': 'Approve / Reject Leave Requests & Adjust Balances',
   'leave:policy:manage': 'Configure Leave Types & Policies',
   'leave:self': 'Apply & Cancel Own Leave Requests',
-  'payroll:manage': 'Generate, Calculate, Approve, Finalize Payroll & Bonuses/Overtime/Deductions',
+  'payroll:manage': 'Generate, Calculate, Approve, Finalize Payroll & Bonuses/Deductions',
   'payroll:payments:manage': 'Record & Manage Salary Payments',
   'payroll:advances:manage': 'Approve & Manage Salary Advances',
   'payroll:read_all': 'View All Payroll Runs & Employee Payslips',
@@ -89,47 +89,10 @@ export const ROLE_PERMISSION_MATRIX: Readonly<Record<OrgRole, readonly Permissio
     'reports:payroll:read',
     'reports:export',
   ],
-  HR_MANAGER: [
-    'org:settings:read',
-    'org:structure:manage',
-    'employee:read_all',
-    'employee:manage',
-    'attendance:read_all',
-    'attendance:manage',
-    'attendance:self',
-    'leave:read_all',
-    'leave:approve',
-    'leave:policy:manage',
-    'leave:self',
-    'payslip:read_own',
-    'reports:employee:read',
-    'reports:export',
-  ],
-  ACCOUNTS_MANAGER: [
-    'org:settings:read',
-    'employee:read_all',
-    'employee:salary:read_all',
-    'employee:salary:write',
-    'attendance:read_all',
-    'attendance:self',
-    'leave:self',
-    'payroll:manage',
-    'payroll:payments:manage',
-    'payroll:advances:manage',
-    'payroll:read_all',
-    'payslip:read_own',
-    'reports:payroll:read',
-    'reports:export',
-  ],
   EMPLOYEE: ['attendance:self', 'leave:self', 'payslip:read_own'],
 };
 
-const WORKSPACE_ROLES: ReadonlySet<OrgRole> = new Set([
-  'OWNER',
-  'ADMIN',
-  'HR_MANAGER',
-  'ACCOUNTS_MANAGER',
-]);
+const WORKSPACE_ROLES: ReadonlySet<OrgRole> = new Set(['OWNER', 'ADMIN']);
 
 export function isManagementRole(role: OrgRole): boolean {
   return WORKSPACE_ROLES.has(role);

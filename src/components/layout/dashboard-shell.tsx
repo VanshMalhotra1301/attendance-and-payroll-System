@@ -61,8 +61,6 @@ const ICONS: Record<SidebarIconName, typeof LayoutDashboard> = {
 const ROLE_LABELS: Record<ActorSessionDto['role'], string> = {
   OWNER: 'Owner',
   ADMIN: 'Admin',
-  HR_MANAGER: 'HR Manager',
-  ACCOUNTS_MANAGER: 'Accounts Manager',
   EMPLOYEE: 'Employee',
 };
 

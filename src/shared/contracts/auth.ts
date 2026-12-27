@@ -2,13 +2,7 @@ import { z } from 'zod';
 import { UuidSchema } from './common';
 import { ALL_PERMISSIONS, type PermissionCapability } from '@shared/security/permissions';
 
-export const OrgRoleSchema = z.enum([
-  'OWNER',
-  'ADMIN',
-  'HR_MANAGER',
-  'ACCOUNTS_MANAGER',
-  'EMPLOYEE',
-]);
+export const OrgRoleSchema = z.enum(['OWNER', 'ADMIN', 'EMPLOYEE']);
 export const UserStatusSchema = z.enum(['ACTIVE', 'SUSPENDED']);
 
 const PermissionEnumSchema = z.enum(ALL_PERMISSIONS);

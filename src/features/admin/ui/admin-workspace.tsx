@@ -102,8 +102,6 @@ const DynamicPasswordStrengthMeter = dynamic(
 const ROLE_COLUMNS: ReadonlyArray<{ role: OrgRole; label: string }> = [
   { role: 'OWNER', label: 'Owner' },
   { role: 'ADMIN', label: 'Admin' },
-  { role: 'HR_MANAGER', label: 'HR Manager' },
-  { role: 'ACCOUNTS_MANAGER', label: 'Accounts Mgr' },
   { role: 'EMPLOYEE', label: 'Employee' },
 ];
 
@@ -987,8 +985,6 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                           <SelectTrigger id="emp-role"><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="EMPLOYEE">Employee</SelectItem>
-                            <SelectItem value="HR_MANAGER">HR Manager</SelectItem>
-                            <SelectItem value="ACCOUNTS_MANAGER">Accounts Manager</SelectItem>
                             <SelectItem value="ADMIN">Admin</SelectItem>
                           </SelectContent>
                         </Select>

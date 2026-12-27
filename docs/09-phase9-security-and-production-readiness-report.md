@@ -21,7 +21,7 @@ All commercial SaaS and external multi-tenant abstractions from earlier phases w
 ## 2. Database Schema & Offline SQL Updates
 
 - **[prisma/schema.prisma](file:///c:/Users/vansh/Desktop/Bhawani-Auto-PArts/prisma/schema.prisma):**
-  - Replaced `PlatformRole` / `CompanyRole` with `OrgRole` (`OWNER`, `ADMIN`, `HR_MANAGER`, `ACCOUNTS_MANAGER`, `EMPLOYEE`).
+  - Replaced `PlatformRole` / `CompanyRole` with unified 3-role `OrgRole` (`OWNER`, `ADMIN`, `EMPLOYEE`).
   - Added singleton `OrganisationSettings` model (`businessName`, `legalName`, `logoUrl`, `address`, `phone`, `officialEmail`, `contactPersonName`, `website`, `gstin`, `currency`, `timezone`, `dateFormat`, `timeFormat`, `fiscalYearStartMonth`, `workingDaysJson`, `weeklyOffDaysJson`, `standardWorkingHoursPerDay`, `payslipPrefix`).
   - Added `User.role`, direct `User.employeeId`, `grantedPermissionsJson`, and `revokedPermissionsJson`.
   - Added `EmployeeDocument` (`DocumentCategory` enum, SHA-256 checksum, metadata) and extended `Employee` with `personalEmail`, `dateOfBirth`, `gender`, `bloodGroup`, `permanentAddress`, `emergencyContactRelation`, `lastWorkingDate`, `exitType` (`ExitType`), `exitReason`, `exitNotes`, and `archivedAt`.
@@ -32,16 +32,14 @@ All commercial SaaS and external multi-tenant abstractions from earlier phases w
 
 ---
 
-## 3. Role-Based Access Control (5 Roles + Explicit Grants)
+## 3. Role-Based Access Control (3 Roles: OWNER, ADMIN, EMPLOYEE)
 
 Implemented centrally in **[src/shared/security/permissions.ts](file:///c:/Users/vansh/Desktop/Bhawani-Auto-PArts/src/shared/security/permissions.ts)** and enforced in both API guards (**[src/server/auth/guards.ts](file:///c:/Users/vansh/Desktop/Bhawani-Auto-PArts/src/server/auth/guards.ts)**) and every application service:
 
 | Role | Default Scope | Restricted by Default Unless Explicitly Granted |
 | --- | --- | --- |
-| `OWNER` | Full system access (users/roles, org settings, HR, attendance, payroll, payments, all 10 reports, audit logs, owner JSON backup export) | Protected from revoking own `users:manage` |
-| `ADMIN` | Employee CRUD/documents/exit, attendance & leave management, operational settings & employee reports | Payroll runs/finalization/payments/advances, `users:manage`, `audit:read`, `backup:export` |
-| `HR_MANAGER` | Employee onboarding/profile/documents/exit, attendance & shift marking, leave policy/approvals, employee reports | Restricted from viewing/revising salaries, payroll runs, payments, advances & payroll reports |
-| `ACCOUNTS_MANAGER` | Salary package revisions, payroll runs/calculations/finalization, bonuses/deductions, salary payments, advances & payroll reports | Blocked from editing attendance registers, bulk marking, regularizations & leave approvals |
+| `OWNER` | Full system access (users/roles, org settings, HR, attendance, payroll, payments, all 8 reports, audit logs, owner JSON backup export) | Protected from revoking own `users:manage` |
+| `ADMIN` | Complete operational control: employee CRUD/documents/exit, non-Owner user & password management, day-wise attendance & leaves, fixed-30-day payroll/payments/advances & operational/payroll reports | Cannot modify/remove `OWNER`, cannot access `audit:read`, `backup:export`, or Owner-level auth settings |
 | `EMPLOYEE` | Self check-in/out (web & QR), own calendar/attendance, regularizations, leave apply/cancel, own salary history, own PDF payslips & notifications | All management endpoints, other employees' data, `/admin*` routes |
 
 - `OWNER` can assign roles and grant/revoke individual capabilities via `/admin/users` (`GET/POST /api/v1/users`, `PATCH /api/v1/users/[id]`), incrementing `User.sessionVersion` to immediately invalidate stale tokens.
@@ -67,7 +65,7 @@ Implemented centrally in **[src/shared/security/permissions.ts](file:///c:/Users
 | TypeScript Strict Check | `npm run typecheck` | Passed (`Exit 0`) | 0 errors across `src/` and `tests/` (`strict` + `noUncheckedIndexedAccess`) |
 | ESLint & Boundaries | `npm run lint` | Passed (`Exit 0`) | 0 errors, 0 warnings across codebase |
 | Vitest Unit + Integration + UI | `npm test` | Passed (`14/14` files, `52/52` tests) | Unit domain/hardening, offline schema/SQL, Phases 2–9 integration & RBAC/security API suites |
-| Playwright Browser E2E | `npm run test:e2e` | Passed (`5/5` tests on MS Edge) | Landing/theme, `OWNER` (`/admin`, `/admin/users`, `/admin/audit-logs`), `HR_MANAGER`, `ACCOUNTS_MANAGER`, `EMPLOYEE` isolation |
+| Playwright Browser E2E | `npm run test:e2e` | Passed (`5/5` tests on MS Edge) | Landing/theme, `OWNER` (`/admin`, `/admin/users`, `/admin/audit-logs`), `ADMIN` operational/payroll workflow, `EMPLOYEE` isolation |
 | Production Next.js Build | `npm run build` | Passed (`Exit 0`, `50/50` routes) | Full production bundle compiled & optimized cleanly |
 
 ---

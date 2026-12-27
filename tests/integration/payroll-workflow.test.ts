@@ -4,16 +4,12 @@ import { createSeededInMemoryStore, DEMO_IDS } from '@infra/persistence/memory/s
 import { requireEmployeeAccess, requirePermission } from '@/server/auth/guards';
 
 describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recovery, Payments & PDF', () => {
-  it('runs complete payroll lifecycle under Accounts Manager & Owner, blocks HR/Employee mutations, and keeps snapshots immutable', async () => {
+  it('runs complete payroll lifecycle under Admin & Owner, blocks Employee mutations, and keeps snapshots immutable', async () => {
     const container = createAppContainer(createSeededInMemoryStore());
 
-    const accLogin = await container.services.auth.login(
-      { email: 'accounts@bhawaniauto.local', password: 'Accounts#2026!' },
-      { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p6_acc' },
-    );
-    const hrLogin = await container.services.auth.login(
-      { email: 'hr@bhawaniauto.local', password: 'HrManager#2026!' },
-      { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p6_hr' },
+    const adminLogin = await container.services.auth.login(
+      { email: 'admin@bhawaniauto.local', password: 'Admin#2026!' },
+      { ipAddress: '127.0.0.1', userAgent: 'vitest', requestId: 'p6_admin' },
     );
     const rahulLogin = await container.services.auth.login(
       { email: 'rahul.sharma@bhawaniauto.local', password: 'Employee#2026!' },
@@ -21,11 +17,11 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
     );
 
     const { ctx: accCtx } = await requirePermission('payroll:manage', {
-      rawToken: accLogin.signedToken,
+      rawToken: adminLogin.signedToken,
       container,
     });
-    const { ctx: hrCtx } = await requirePermission('employee:manage', {
-      rawToken: hrLogin.signedToken,
+    const { ctx: empManageCtx } = await requirePermission('employee:manage', {
+      rawToken: adminLogin.signedToken,
       container,
     });
     const { ctx: rahulCtx } = await requireEmployeeAccess({
@@ -33,7 +29,7 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
       container,
     });
 
-    // Accounts Manager creates Fixed 30-Day policy
+    // Admin creates Fixed 30-Day policy
     const customPolicy = await container.services.payroll.createPolicy(accCtx, {
       name: 'Workshop Fixed 30-Day Policy',
       payCycleAnchorDay: 1,
@@ -50,18 +46,18 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
     });
     expect(customPolicy.prorationBasis).toBe('FIXED_30_DAYS');
 
-    // HR activates invited employee Priya before Dec payroll
+    // Admin activates invited employee Priya before Dec payroll
     const priyaProfile = await container.services.employee.getEmployeeById(
-      hrCtx,
+      empManageCtx,
       DEMO_IDS.bhawani.empPriya,
     );
-    await container.services.employee.toggleEmployeeStatus(hrCtx, DEMO_IDS.bhawani.empPriya, {
+    await container.services.employee.toggleEmployeeStatus(empManageCtx, DEMO_IDS.bhawani.empPriya, {
       status: 'ACTIVE',
       reason: 'Onboarding completed before payroll run',
       expectedVersion: priyaProfile.version,
     });
 
-    // Accounts Manager requests & disburses advance for Priya
+    // Admin requests & disburses advance for Priya
     const priyaAdv = await container.services.payroll.createAdvance(accCtx, {
       employeeId: DEMO_IDS.bhawani.empPriya,
       principalAmountMinor: 1000000,
@@ -75,16 +71,9 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
     });
     expect(disbursedPriyaAdv.status).toBe('DISBURSED');
 
-    // Employee and HR Manager blocked from generating payroll runs
+    // Employee blocked from generating payroll runs
     await expect(
       container.services.payroll.createAndCalculateRun(rahulCtx, {
-        year: 2026,
-        month: 12,
-        autoCalculate: true,
-      }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(
-      container.services.payroll.createAndCalculateRun(hrCtx, {
         year: 2026,
         month: 12,
         autoCalculate: true,

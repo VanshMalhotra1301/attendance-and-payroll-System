@@ -19,8 +19,12 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     path.join(root, 'prisma/migrations/0005_remove_shifts_daywise_fixed30_decimal/migration.sql'),
     'utf8',
   );
+  const migration0006 = fs.readFileSync(
+    path.join(root, 'prisma/migrations/0006_consolidate_three_roles/migration.sql'),
+    'utf8',
+  );
 
-  it('includes single-organisation models, 5-role enum, fixed-30 payroll decimals & removes shifts cleanly', () => {
+  it('includes single-organisation models, strictly 3-role enum, fixed-30 payroll decimals & removes shifts cleanly', () => {
     const requiredModels = [
       'OrganisationSettings',
       'User',
@@ -70,8 +74,12 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
 
     expect(schemaText).toContain('enum OrgRole {');
     expect(schemaText).toContain('OWNER');
-    expect(schemaText).toContain('HR_MANAGER');
-    expect(schemaText).toContain('ACCOUNTS_MANAGER');
+    expect(schemaText).toContain('ADMIN');
+    expect(schemaText).toContain('EMPLOYEE');
+    expect(schemaText).not.toContain('HR_MANAGER');
+    expect(schemaText).not.toContain('ACCOUNTS_MANAGER');
+    expect(migration0006).toContain(`SET "role" = 'ADMIN'`);
+    expect(migration0006).toContain(`CREATE TYPE "OrgRole_new" AS ENUM ('OWNER', 'ADMIN', 'EMPLOYEE')`);
     expect(schemaText).toContain('enum DocumentCategory {');
     expect(schemaText).toContain('enum ExitType {');
     expect(schemaText).toContain('directUrl = env("DIRECT_URL")');

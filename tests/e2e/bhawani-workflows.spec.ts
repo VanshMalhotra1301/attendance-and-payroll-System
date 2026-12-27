@@ -85,7 +85,8 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
 
     await page.goto('/admin/users');
     await expect(page.getByRole('heading', { name: 'User Accounts' })).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByText('hr@bhawaniauto.local')).toBeVisible();
+    await expect(page.getByText('admin@bhawaniauto.local')).toBeVisible();
+    await expect(page.getByText(/HR_MANAGER|ACCOUNTS_MANAGER/)).toHaveCount(0);
 
     await page.goto('/admin/audit-logs');
     await expect(page.getByText('Append-Only Audit Trail')).toBeVisible({ timeout: 20_000 });
@@ -94,41 +95,28 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
     await signOut(page);
   });
 
-  test('HR_MANAGER has employee & document access, blocked from Payroll & Users/Audit routes', async ({
+  test('ADMIN accesses Employees, Attendance, Payroll & Employee User Management, blocked from Audit Logs & Owner', async ({
     page,
   }) => {
-    await signInWithCredentials(page, 'hr@bhawaniauto.local', 'HrManager#2026!', /\/admin/);
+    await signInWithCredentials(page, 'admin@bhawaniauto.local', 'Admin#2026!', /\/admin/);
 
     await expect(page.getByRole('tab', { name: /Employees/i })).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByRole('tab', { name: /Payroll/i })).toHaveCount(0);
-
-    await page.goto('/admin/users');
-    await expect(page).toHaveURL(/\/admin\?error=forbidden/, { timeout: 15_000 });
+    await expect(page.getByRole('tab', { name: /Attendance/i })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /Payroll/i })).toBeVisible();
 
     await page.goto('/admin/audit-logs');
     await expect(page).toHaveURL(/\/admin\?error=forbidden/, { timeout: 15_000 });
+
+    await page.goto('/admin/users');
+    await expect(page.getByRole('heading', { name: 'User Accounts' })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText('owner@bhawaniauto.local')).toHaveCount(0);
 
     await page.goto('/admin');
     await page.getByRole('tab', { name: /Employees/i }).click();
     await page.getByRole('link', { name: /Rahul Sharma/i }).first().click();
     await expect(page).toHaveURL(/\/admin\/employees\//, { timeout: 20_000 });
     await expect(page.getByText(/Employee Documents/i)).toBeVisible({ timeout: 15_000 });
-    await expect(
-      page.getByText(/restricted to Owner and Accounts Manager/i).first(),
-    ).toBeVisible();
-
-    await signOut(page);
-  });
-
-  test('ACCOUNTS_MANAGER accesses Payroll & Reports, blocked from Users & Audit routes', async ({
-    page,
-  }) => {
-    await signInWithCredentials(page, 'accounts@bhawaniauto.local', 'Accounts#2026!', /\/admin/);
-
-    await expect(page.getByRole('tab', { name: /Payroll/i })).toBeVisible({ timeout: 15_000 });
-
-    await page.goto('/admin/users');
-    await expect(page).toHaveURL(/\/admin\?error=forbidden/, { timeout: 15_000 });
+    await expect(page.getByText(/Salary History/i).first()).toBeVisible();
 
     await signOut(page);
   });
