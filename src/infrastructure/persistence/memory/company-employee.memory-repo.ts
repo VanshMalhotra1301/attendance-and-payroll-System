@@ -228,8 +228,40 @@ export class InMemoryEmployeeRepository implements EmployeeRepository {
           p.effectiveFrom <= asOfDate &&
           (p.effectiveTo === null || p.effectiveTo >= asOfDate),
       )
-      .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
+      .sort(
+        (a, b) =>
+          b.effectiveFrom.localeCompare(a.effectiveFrom) ||
+          b.createdAt.getTime() - a.createdAt.getTime(),
+      );
     return matches[0] ? structuredClone(matches[0]) : null;
+  }
+
+  async listEffectiveSalaryPackagesMap(
+    _ctx: OrgContext,
+    employeeIds: readonly string[],
+    asOfDate: LocalDateString,
+  ): Promise<ReadonlyMap<string, EmployeeSalaryPackage>> {
+    if (employeeIds.length === 0) return new Map();
+    const idSet = new Set(employeeIds);
+    const ordered = Array.from(this.store.salaryPackages.values())
+      .filter(
+        (p) =>
+          idSet.has(p.employeeId) &&
+          p.effectiveFrom <= asOfDate &&
+          (p.effectiveTo === null || p.effectiveTo >= asOfDate),
+      )
+      .sort(
+        (a, b) =>
+          b.effectiveFrom.localeCompare(a.effectiveFrom) ||
+          b.createdAt.getTime() - a.createdAt.getTime(),
+      );
+    const map = new Map<string, EmployeeSalaryPackage>();
+    for (const pkg of ordered) {
+      if (!map.has(pkg.employeeId)) {
+        map.set(pkg.employeeId, structuredClone(pkg));
+      }
+    }
+    return map;
   }
 
   async listSalaryPackages(_ctx: OrgContext, employeeId: string): Promise<readonly EmployeeSalaryPackage[]> {

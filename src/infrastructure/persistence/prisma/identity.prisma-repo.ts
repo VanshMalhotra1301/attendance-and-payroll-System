@@ -242,6 +242,21 @@ export class PrismaIdentityRepository implements IdentityRepository {
     return row ? mapSession(row) : null;
   }
 
+  async findSessionWithUserById(
+    sessionId: string,
+  ): Promise<{ readonly session: UserSession; readonly user: User } | null> {
+    const db = this.uow.resolveExecutor();
+    const row = await db.userSession.findUnique({
+      where: { id: sessionId },
+      include: { user: true },
+    });
+    if (!row) return null;
+    return {
+      session: mapSession(row),
+      user: mapUser(row.user),
+    };
+  }
+
   async listSessionsForUser(userId: string, includeRevoked = false): Promise<readonly UserSession[]> {
     const db = this.uow.resolveExecutor();
     const rows = await db.userSession.findMany({
@@ -265,6 +280,21 @@ export class PrismaIdentityRepository implements IdentityRepository {
         userAgent: session.userAgent,
         deviceLabel: session.deviceLabel,
         browserName: session.browserName,
+      },
+    });
+  }
+
+  async touchSessionActivity(
+    sessionId: string,
+    lastSeenAt: Date,
+    ipAddress: string | null,
+  ): Promise<void> {
+    const db = this.uow.resolveExecutor();
+    await db.userSession.updateMany({
+      where: { id: sessionId, revokedAt: null },
+      data: {
+        lastSeenAt,
+        ...(ipAddress ? { ipAddress } : {}),
       },
     });
   }

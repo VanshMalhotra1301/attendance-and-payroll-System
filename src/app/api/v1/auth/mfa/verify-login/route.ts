@@ -6,6 +6,7 @@ import {
   enforceApiRateLimit,
   errorResponse,
   extractClientKey,
+  extractRequestIp,
   getRequestId,
   okResponse,
   parseJsonBody,
@@ -25,7 +26,7 @@ export async function POST(request: Request) {
     const body = await parseJsonBody(request, MfaVerifyLoginRequestSchema);
     const config = getRuntimeConfig();
     const result = await getContainer().services.auth.verifyMfaLogin(body, {
-      ipAddress: request.headers.get('x-forwarded-for') ?? request.headers.get('x-real-ip'),
+      ipAddress: extractRequestIp(request),
       userAgent: request.headers.get('user-agent'),
       requestId,
     });

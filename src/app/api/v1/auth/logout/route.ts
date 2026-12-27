@@ -1,7 +1,13 @@
 import { getRuntimeConfig } from '@infra/config/runtime';
 import { getContainer } from '@infra/container';
 import { clearSessionCookie } from '@/server/auth/cookies';
-import { errorResponse, getOptionalAuthenticatedUser, getRequestId, okResponse } from '@/server/http';
+import {
+  errorResponse,
+  extractRequestIp,
+  getOptionalAuthenticatedUser,
+  getRequestId,
+  okResponse,
+} from '@/server/http';
 
 export const runtime = 'nodejs';
 
@@ -13,7 +19,7 @@ export async function POST(request: Request) {
     if (session) {
       await getContainer().services.auth.logout(session.sessionId, {
         requestId,
-        ipAddress: request.headers.get('x-forwarded-for') ?? request.headers.get('x-real-ip'),
+        ipAddress: extractRequestIp(request),
       });
     }
     const response = okResponse({ loggedOut: true }, requestId);

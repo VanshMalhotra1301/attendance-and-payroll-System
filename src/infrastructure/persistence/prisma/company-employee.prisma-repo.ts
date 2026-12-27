@@ -243,12 +243,27 @@ function mapEmployeeDocument(row: PrismaEmployeeDocument): EmployeeDocument {
 }
 
 export class PrismaCompanyStructureRepository implements CompanyStructureRepository {
+  private settingsCache: {
+    readonly value: OrganisationSettings | null;
+    readonly expiresAtMs: number;
+  } | null = null;
+  private static readonly SETTINGS_CACHE_TTL_MS = 10_000;
+
   constructor(private readonly uow: PrismaUnitOfWork) {}
 
   async getOrganisationSettings(): Promise<OrganisationSettings | null> {
+    const nowMs = Date.now();
+    if (this.settingsCache && nowMs < this.settingsCache.expiresAtMs) {
+      return this.settingsCache.value ? structuredClone(this.settingsCache.value) : null;
+    }
     const db = this.uow.resolveExecutor();
     const row = await db.organisationSettings.findFirst({ orderBy: { createdAt: 'asc' } });
-    return row ? mapOrganisationSettings(row) : null;
+    const mapped = row ? mapOrganisationSettings(row) : null;
+    this.settingsCache = {
+      value: mapped ? structuredClone(mapped) : null,
+      expiresAtMs: nowMs + PrismaCompanyStructureRepository.SETTINGS_CACHE_TTL_MS,
+    };
+    return mapped;
   }
 
   async saveOrganisationSettings(
@@ -290,11 +305,13 @@ export class PrismaCompanyStructureRepository implements CompanyStructureReposit
       updatedAt: settings.updatedAt,
     };
 
+    this.settingsCache = null;
     await db.organisationSettings.upsert({
       where: { id: settings.id },
       create: { id: settings.id, createdAt: settings.createdAt, ...payload },
       update: payload,
     });
+    this.settingsCache = null;
   }
 
   async listBranches(_ctx: OrgContext): Promise<readonly Branch[]> {
@@ -709,6 +726,32 @@ export class PrismaEmployeeRepository implements EmployeeRepository {
       orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
     });
     return row ? mapSalaryPackage(row) : null;
+  }
+
+  async listEffectiveSalaryPackagesMap(
+    _ctx: OrgContext,
+    employeeIds: readonly string[],
+    asOfDate: LocalDateString,
+  ): Promise<ReadonlyMap<string, EmployeeSalaryPackage>> {
+    if (employeeIds.length === 0) return new Map();
+    const db = this.uow.resolveExecutor();
+    const target = toUtcDate(asOfDate);
+    const rows = await db.employeeSalaryPackage.findMany({
+      where: {
+        employeeId: { in: [...employeeIds] },
+        effectiveFrom: { lte: target },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gte: target } }],
+      },
+      include: { items: true },
+      orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+    });
+    const map = new Map<string, EmployeeSalaryPackage>();
+    for (const row of rows) {
+      if (!map.has(row.employeeId)) {
+        map.set(row.employeeId, mapSalaryPackage(row));
+      }
+    }
+    return map;
   }
 
   async listSalaryPackages(

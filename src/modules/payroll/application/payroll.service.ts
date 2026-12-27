@@ -505,7 +505,7 @@ export class PayrollService {
       }
     }
 
-    // Check any already-deducted advances in finalized runs matching the same period to guarantee zero double deduction
+    // Batch check any already-deducted advances in finalized runs matching the same period to guarantee zero double deduction
     const runsPage = await this.payrollRepo.listRuns(ctx, { page: 1, pageSize: 200 });
     const samePeriodFinalizedRunIds = runsPage.items
       .filter(
@@ -518,16 +518,20 @@ export class PayrollService {
       .map((r) => r.id);
 
     const alreadyDeductedAdvanceIds = new Set<string>();
-    for (const otherRunId of samePeriodFinalizedRunIds) {
-      const otherEntries = await this.payrollRepo.listEntriesForRun(ctx, otherRunId);
-      for (const oe of otherEntries) {
-        const reps = await this.payrollRepo.listAdvanceRepaymentsForEntry(ctx, oe.id);
-        reps.forEach((rep) => alreadyDeductedAdvanceIds.add(rep.advanceId));
-      }
-    }
-    for (const oldEntry of existingEntries) {
-      const reps = await this.payrollRepo.listAdvanceRepaymentsForEntry(ctx, oldEntry.id);
-      reps.forEach((rep) => alreadyDeductedAdvanceIds.add(rep.advanceId));
+    const otherPeriodEntries =
+      samePeriodFinalizedRunIds.length > 0
+        ? await this.payrollRepo.listEntriesForRuns(ctx, samePeriodFinalizedRunIds)
+        : [];
+    const candidateRepEntryIds = [
+      ...otherPeriodEntries.map((oe) => oe.id),
+      ...existingEntries.map((e) => e.id),
+    ];
+    if (candidateRepEntryIds.length > 0) {
+      const existingReps = await this.payrollRepo.listAdvanceRepaymentsForEntries(
+        ctx,
+        candidateRepEntryIds,
+      );
+      existingReps.forEach((rep) => alreadyDeductedAdvanceIds.add(rep.advanceId));
     }
 
     // Filter employees eligible during this payroll period
@@ -539,6 +543,47 @@ export class PayrollService {
       return true;
     });
 
+    const eligibleIds = eligibleEmployees.map((e) => e.id);
+    const [packagesByEmp, allAttPage, allApprovedLeavesPage] =
+      eligibleIds.length > 0
+        ? await Promise.all([
+            this.employeeRepo.listEffectiveSalaryPackagesMap(ctx, eligibleIds, run.periodEnd),
+            this.attendanceRepo.listRecords(
+              ctx,
+              { fromDate: run.periodStart, toDate: run.periodEnd },
+              { page: 1, pageSize: 10000 },
+            ),
+            this.leaveRepo.listRequests(
+              ctx,
+              { status: 'APPROVED' },
+              { page: 1, pageSize: 5000 },
+            ),
+          ])
+        : [
+            new Map(),
+            { items: [] },
+            { items: [] },
+          ];
+
+    const attendanceByEmp = new Map<string, (typeof allAttPage.items)[number][]>();
+    for (const rec of allAttPage.items) {
+      const list = attendanceByEmp.get(rec.employeeId);
+      if (list) list.push(rec);
+      else attendanceByEmp.set(rec.employeeId, [rec]);
+    }
+
+    const paidLeaveIdsByEmp = new Map<string, Set<string>>();
+    for (const lr of allApprovedLeavesPage.items) {
+      if (leaveTypesById.get(lr.leaveTypeId)?.isPaid) {
+        let set = paidLeaveIdsByEmp.get(lr.employeeId);
+        if (!set) {
+          set = new Set<string>();
+          paidLeaveIdsByEmp.set(lr.employeeId, set);
+        }
+        set.add(lr.id);
+      }
+    }
+
     const now = this.clock.now();
     const newEntries: PayrollEntry[] = [];
     let totalGrossMinor = 0n;
@@ -546,27 +591,9 @@ export class PayrollService {
     let totalNetMinor = 0n;
 
     for (const emp of eligibleEmployees) {
-      const [pkg, attPage, leavePage] = await Promise.all([
-        this.employeeRepo.findEffectiveSalaryPackage(ctx, emp.id, run.periodEnd),
-        this.attendanceRepo.listRecords(
-          ctx,
-          { employeeId: emp.id, fromDate: run.periodStart, toDate: run.periodEnd },
-          { page: 1, pageSize: 100 },
-        ),
-        this.leaveRepo.listRequests(
-          ctx,
-          { employeeId: emp.id, status: 'APPROVED' },
-          { page: 1, pageSize: 100 },
-        ),
-      ]);
-
-      const paidLeaveRequestIds = new Set<string>();
-      for (const lr of leavePage.items) {
-        const lt = leaveTypesById.get(lr.leaveTypeId);
-        if (lt?.isPaid) {
-          paidLeaveRequestIds.add(lr.id);
-        }
-      }
+      const pkg = packagesByEmp.get(emp.id) ?? null;
+      const empAttRecords = attendanceByEmp.get(emp.id) ?? [];
+      const paidLeaveRequestIds = paidLeaveIdsByEmp.get(emp.id) ?? new Set<string>();
 
       const shift = shiftsById.get(emp.defaultShiftId) ?? defaultShift;
       const weeklyOffDays = shift?.weeklyOffDays ?? [0];
@@ -575,7 +602,7 @@ export class PayrollService {
         periodDates,
         joiningDate: emp.joiningDate,
         terminationDate: emp.terminationDate,
-        records: attPage.items,
+        records: empAttRecords,
         paidLeaveRequestIds,
         weeklyOffDays,
         holidayDates,
@@ -845,24 +872,78 @@ export class PayrollService {
       const mm = String(run.month).padStart(2, '0');
       const prefix = settings?.payslipPrefix ?? 'PS';
 
-      await this.uow.runInOrgTransaction(ctx, async (tx) => {
-        // 1) Settle Advance Recoveries atomically with duplicate check
-        for (const entry of entries) {
-          const existingReps = await this.payrollRepo.listAdvanceRepaymentsForEntry(ctx, entry.id);
-          if (existingReps.length > 0) {
-            throw new AppError(
-              'CONFLICT',
-              `Duplicate advance deduction already exists for payroll entry ${entry.id}.`,
-            );
-          }
+      const [
+        allPeriodAttendancePage,
+        approvedLeavesPage,
+      ] = await Promise.all([
+        this.attendanceRepo.listRecords(
+          ctx,
+          { fromDate: run.periodStart, toDate: run.periodEnd },
+          { page: 1, pageSize: 10000 },
+        ),
+        this.leaveRepo.listRequests(
+          ctx,
+          { status: 'APPROVED' },
+          { page: 1, pageSize: 5000 },
+        ),
+      ]);
 
+      const attendanceByEmp = new Map<string, (typeof allPeriodAttendancePage.items)[number][]>();
+      for (const rec of allPeriodAttendancePage.items) {
+        const list = attendanceByEmp.get(rec.employeeId);
+        if (list) list.push(rec);
+        else attendanceByEmp.set(rec.employeeId, [rec]);
+      }
+
+      const paidLeaveIdsByEmp = new Map<string, Set<string>>();
+      for (const lr of approvedLeavesPage.items) {
+        if (leaveTypesById.get(lr.leaveTypeId)?.isPaid) {
+          let set = paidLeaveIdsByEmp.get(lr.employeeId);
+          if (!set) {
+            set = new Set<string>();
+            paidLeaveIdsByEmp.set(lr.employeeId, set);
+          }
+          set.add(lr.id);
+        }
+      }
+
+      const referencedAdvanceIds = Array.from(
+        new Set(
+          entries.flatMap((entry) =>
+            entry.lineItems
+              .filter((li) => li.code === 'ADV_REC' && li.category === 'DEDUCTION' && li.amountMinor > 0n)
+              .map((li) => (li.notes?.startsWith('ADV:') ? li.notes.slice(4) : null))
+              .filter((id): id is string => Boolean(id)),
+          ),
+        ),
+      );
+
+      await this.uow.runInOrgTransaction(ctx, async (tx) => {
+        // 1) Settle Advance Recoveries atomically with batched duplicate check & advance lookup inside tx
+        const existingReps = await this.payrollRepo.listAdvanceRepaymentsForEntries(
+          ctx,
+          entries.map((e) => e.id),
+          tx,
+        );
+        if (existingReps.length > 0) {
+          const dupEntryId = existingReps[0]!.payrollEntryId ?? run.id;
+          throw new AppError(
+            'CONFLICT',
+            `Duplicate advance deduction already exists for payroll entry ${dupEntryId}.`,
+          );
+        }
+
+        const loadedAdvances = await this.payrollRepo.listAdvancesByIds(ctx, referencedAdvanceIds, tx);
+        const advanceById = new Map(loadedAdvances.map((adv) => [adv.id, adv]));
+
+        for (const entry of entries) {
           const advItems = entry.lineItems.filter(
             (li) => li.code === 'ADV_REC' && li.category === 'DEDUCTION' && li.amountMinor > 0n,
           );
           for (const advLi of advItems) {
             const match = advLi.notes?.startsWith('ADV:') ? advLi.notes.slice(4) : null;
             if (!match) continue;
-            const adv = await this.payrollRepo.findAdvanceById(ctx, match);
+            const adv = advanceById.get(match);
             if (!adv) {
               throw new AppError('NOT_FOUND', `Referenced salary advance ${match} not found.`);
             }
@@ -874,18 +955,20 @@ export class PayrollService {
             }
 
             const nextRemaining = adv.remainingBalanceMinor - advLi.amountMinor;
+            const nextAdvance = {
+              ...adv,
+              remainingBalanceMinor: nextRemaining,
+              status: nextRemaining === 0n ? ('SETTLED' as const) : ('REPAYING' as const),
+              version: adv.version + 1,
+              updatedAt: now,
+            };
             await this.payrollRepo.saveAdvance(
               ctx,
-              {
-                ...adv,
-                remainingBalanceMinor: nextRemaining,
-                status: nextRemaining === 0n ? 'SETTLED' : 'REPAYING',
-                version: adv.version + 1,
-                updatedAt: now,
-              },
+              nextAdvance,
               adv.version,
               tx,
             );
+            advanceById.set(adv.id, nextAdvance);
 
             const repayment: AdvanceRepayment = {
               id: this.ids.nextId(),
@@ -907,29 +990,13 @@ export class PayrollService {
           const emp = empMap.get(entry.employeeId);
           if (!emp) continue;
 
-          const [attPage, leavePage] = await Promise.all([
-            this.attendanceRepo.listRecords(
-              ctx,
-              { employeeId: emp.id, fromDate: run.periodStart, toDate: run.periodEnd },
-              { page: 1, pageSize: 100 },
-            ),
-            this.leaveRepo.listRequests(
-              ctx,
-              { employeeId: emp.id, status: 'APPROVED' },
-              { page: 1, pageSize: 100 },
-            ),
-          ]);
-          const paidLeaveRequestIds = new Set(
-            leavePage.items
-              .filter((lr) => leaveTypesById.get(lr.leaveTypeId)?.isPaid)
-              .map((lr) => lr.id),
-          );
+          const paidLeaveRequestIds = paidLeaveIdsByEmp.get(emp.id) ?? new Set<string>();
           const shift = shiftsById.get(emp.defaultShiftId) ?? defaultShift;
           const attSummary = summarizeAttendanceForPayroll({
             periodDates,
             joiningDate: emp.joiningDate,
             terminationDate: emp.terminationDate,
-            records: attPage.items,
+            records: attendanceByEmp.get(emp.id) ?? [],
             paidLeaveRequestIds,
             weeklyOffDays: shift?.weeklyOffDays ?? [0],
             holidayDates,
@@ -1278,20 +1345,22 @@ export class PayrollService {
     if (!canReadAll && requestedEmployeeId && requestedEmployeeId !== ctx.employeeId) {
       throw new AppError('FORBIDDEN', 'Employees may only view their own payslips.');
     }
-    const filter = !canReadAll
-      ? { employeeId: ctx.employeeId ?? '__none__' }
-      : requestedEmployeeId
-        ? { employeeId: requestedEmployeeId }
-        : {};
-    const [page, employeesPage, allPayments] = await Promise.all([
+    const targetEmpId = !canReadAll ? (ctx.employeeId ?? '__none__') : requestedEmployeeId;
+    const filter = targetEmpId ? { employeeId: targetEmpId } : {};
+    const [page, empMap, allPayments] = await Promise.all([
       this.payrollRepo.listPayslips(ctx, filter, pagination),
-      this.employeeRepo.list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 }),
+      targetEmpId
+        ? this.employeeRepo
+            .findById(ctx, targetEmpId)
+            .then((e) => new Map(e ? [[e.id, e]] : []))
+        : this.employeeRepo
+            .list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 })
+            .then((res) => new Map(res.items.map((e) => [e.id, e]))),
       this.payrollRepo.listSalaryPayments(ctx, {
-        employeeId: !canReadAll ? (ctx.employeeId ?? '__none__') : undefined,
+        employeeId: targetEmpId,
       }),
     ]);
 
-    const empMap = new Map(employeesPage.items.map((e) => [e.id, e]));
     const paidByEntry = new Map<string, bigint>();
     for (const p of allPayments) {
       if (p.status === 'PAID') {

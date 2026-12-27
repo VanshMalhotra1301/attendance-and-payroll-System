@@ -5,6 +5,7 @@ import { setSessionCookie } from '@/server/auth/cookies';
 import {
   enforceApiRateLimit,
   errorResponse,
+  extractRequestIp,
   getRequestId,
   okResponse,
   parseJsonBody,
@@ -31,7 +32,7 @@ export async function POST(request: Request) {
       session.sessionId,
       body,
       {
-        ipAddress: request.headers.get('x-forwarded-for') ?? request.headers.get('x-real-ip'),
+        ipAddress: extractRequestIp(request),
         userAgent: request.headers.get('user-agent'),
       },
     );

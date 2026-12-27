@@ -34,6 +34,11 @@ export interface EmployeeRepository {
     employeeId: string,
     asOfDate: LocalDateString,
   ): Promise<EmployeeSalaryPackage | null>;
+  listEffectiveSalaryPackagesMap(
+    ctx: OrgContext,
+    employeeIds: readonly string[],
+    asOfDate: LocalDateString,
+  ): Promise<ReadonlyMap<string, EmployeeSalaryPackage>>;
   listSalaryPackages(ctx: OrgContext, employeeId: string): Promise<readonly EmployeeSalaryPackage[]>;
   saveSalaryPackage(ctx: OrgContext, pkg: EmployeeSalaryPackage, tx?: TransactionScope): Promise<void>;
 

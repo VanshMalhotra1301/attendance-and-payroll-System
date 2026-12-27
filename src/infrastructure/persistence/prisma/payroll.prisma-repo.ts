@@ -524,6 +524,19 @@ export class PrismaPayrollRepository implements PayrollRepository {
     return rows.map(mapEntry);
   }
 
+  async listEntriesForRuns(
+    _ctx: OrgContext,
+    payrollRunIds: readonly string[],
+  ): Promise<readonly PayrollEntry[]> {
+    if (payrollRunIds.length === 0) return [];
+    const db = this.uow.resolveExecutor();
+    const rows = await db.payrollEntry.findMany({
+      where: { payrollRunId: { in: [...payrollRunIds] } },
+      include: { lineItems: true },
+    });
+    return rows.map(mapEntry);
+  }
+
   async findEntryById(_ctx: OrgContext, entryId: string): Promise<PayrollEntry | null> {
     const db = this.uow.resolveExecutor();
     const row = await db.payrollEntry.findUnique({
@@ -609,9 +622,9 @@ export class PrismaPayrollRepository implements PayrollRepository {
       });
       await db.payrollEntry.deleteMany({ where: { payrollRunId } });
 
-      for (const entry of entries) {
-        await db.payrollEntry.create({
-          data: {
+      if (entries.length > 0) {
+        await db.payrollEntry.createMany({
+          data: entries.map((entry) => ({
             id: entry.id,
             payrollRunId: entry.payrollRunId,
             employeeId: entry.employeeId,
@@ -628,20 +641,24 @@ export class PrismaPayrollRepository implements PayrollRepository {
             warningsJson: toNullableJsonSafe(entry.warningsJson),
             createdAt: entry.createdAt,
             updatedAt: entry.updatedAt,
-            lineItems: {
-              create: entry.lineItems.map((item) => ({
-                id: item.id,
-                componentId: item.componentId,
-                code: item.code,
-                name: item.name,
-                category: item.category,
-                amountMinor: item.amountMinor,
-                isAdjustment: item.isAdjustment,
-                notes: item.notes,
-              })),
-            },
-          },
+          })),
         });
+        const allLineItems = entries.flatMap((entry) =>
+          entry.lineItems.map((item) => ({
+            id: item.id,
+            payrollEntryId: entry.id,
+            componentId: item.componentId,
+            code: item.code,
+            name: item.name,
+            category: item.category,
+            amountMinor: item.amountMinor,
+            isAdjustment: item.isAdjustment,
+            notes: item.notes,
+          })),
+        );
+        if (allLineItems.length > 0) {
+          await db.payrollEntryLineItem.createMany({ data: allLineItems });
+        }
       }
     };
 
@@ -847,10 +864,27 @@ export class PrismaPayrollRepository implements PayrollRepository {
     return buildPaginatedResult(rows.map(mapAdvance), total, pagination.page, pagination.pageSize);
   }
 
-  async findAdvanceById(_ctx: OrgContext, advanceId: string): Promise<EmployeeAdvance | null> {
-    const db = this.uow.resolveExecutor();
+  async findAdvanceById(
+    _ctx: OrgContext,
+    advanceId: string,
+    tx?: TransactionScope,
+  ): Promise<EmployeeAdvance | null> {
+    const db = this.uow.resolveExecutor(tx);
     const row = await db.employeeAdvance.findUnique({ where: { id: advanceId } });
     return row ? mapAdvance(row) : null;
+  }
+
+  async listAdvancesByIds(
+    _ctx: OrgContext,
+    advanceIds: readonly string[],
+    tx?: TransactionScope,
+  ): Promise<readonly EmployeeAdvance[]> {
+    if (advanceIds.length === 0) return [];
+    const db = this.uow.resolveExecutor(tx);
+    const rows = await db.employeeAdvance.findMany({
+      where: { id: { in: [...advanceIds] } },
+    });
+    return rows.map(mapAdvance);
   }
 
   async saveAdvance(
@@ -927,6 +961,19 @@ export class PrismaPayrollRepository implements PayrollRepository {
     const db = this.uow.resolveExecutor();
     const rows = await db.advanceRepayment.findMany({
       where: { payrollEntryId },
+    });
+    return rows.map(mapAdvanceRepayment);
+  }
+
+  async listAdvanceRepaymentsForEntries(
+    _ctx: OrgContext,
+    payrollEntryIds: readonly string[],
+    tx?: TransactionScope,
+  ): Promise<readonly AdvanceRepayment[]> {
+    if (payrollEntryIds.length === 0) return [];
+    const db = this.uow.resolveExecutor(tx);
+    const rows = await db.advanceRepayment.findMany({
+      where: { payrollEntryId: { in: [...payrollEntryIds] } },
     });
     return rows.map(mapAdvanceRepayment);
   }

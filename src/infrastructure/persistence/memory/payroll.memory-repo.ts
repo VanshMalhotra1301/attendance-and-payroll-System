@@ -1,5 +1,10 @@
 import { AppError, type LocalDateString, type OrgContext } from '@shared/kernel';
-import { buildPaginatedResult, type PaginatedResult, type PaginationParams } from '@shared/persistence';
+import {
+  buildPaginatedResult,
+  type PaginatedResult,
+  type PaginationParams,
+  type TransactionScope,
+} from '@shared/persistence';
 import type {
   AdvanceRepayment,
   EmployeeAdvance,
@@ -120,6 +125,17 @@ export class InMemoryPayrollRepository implements PayrollRepository {
   async listEntriesForRun(_ctx: OrgContext, payrollRunId: string): Promise<readonly PayrollEntry[]> {
     return Array.from(this.store.payrollEntries.values())
       .filter((e) => e.payrollRunId === payrollRunId)
+      .map((e) => structuredClone(e));
+  }
+
+  async listEntriesForRuns(
+    _ctx: OrgContext,
+    payrollRunIds: readonly string[],
+  ): Promise<readonly PayrollEntry[]> {
+    if (payrollRunIds.length === 0) return [];
+    const runSet = new Set(payrollRunIds);
+    return Array.from(this.store.payrollEntries.values())
+      .filter((e) => runSet.has(e.payrollRunId))
       .map((e) => structuredClone(e));
   }
 
@@ -244,9 +260,25 @@ export class InMemoryPayrollRepository implements PayrollRepository {
     );
   }
 
-  async findAdvanceById(_ctx: OrgContext, advanceId: string): Promise<EmployeeAdvance | null> {
+  async findAdvanceById(
+    _ctx: OrgContext,
+    advanceId: string,
+    _tx?: TransactionScope,
+  ): Promise<EmployeeAdvance | null> {
     const found = this.store.employeeAdvances.get(advanceId);
     return found ? structuredClone(found) : null;
+  }
+
+  async listAdvancesByIds(
+    _ctx: OrgContext,
+    advanceIds: readonly string[],
+    _tx?: TransactionScope,
+  ): Promise<readonly EmployeeAdvance[]> {
+    if (advanceIds.length === 0) return [];
+    const idSet = new Set(advanceIds);
+    return Array.from(this.store.employeeAdvances.values())
+      .filter((a) => idSet.has(a.id))
+      .map((a) => structuredClone(a));
   }
 
   async saveAdvance(
@@ -274,6 +306,18 @@ export class InMemoryPayrollRepository implements PayrollRepository {
   ): Promise<readonly AdvanceRepayment[]> {
     return Array.from(this.store.advanceRepayments.values())
       .filter((r) => r.payrollEntryId === payrollEntryId)
+      .map((r) => structuredClone(r));
+  }
+
+  async listAdvanceRepaymentsForEntries(
+    _ctx: OrgContext,
+    payrollEntryIds: readonly string[],
+    _tx?: TransactionScope,
+  ): Promise<readonly AdvanceRepayment[]> {
+    if (payrollEntryIds.length === 0) return [];
+    const entrySet = new Set(payrollEntryIds);
+    return Array.from(this.store.advanceRepayments.values())
+      .filter((r) => Boolean(r.payrollEntryId && entrySet.has(r.payrollEntryId)))
       .map((r) => structuredClone(r));
   }
 

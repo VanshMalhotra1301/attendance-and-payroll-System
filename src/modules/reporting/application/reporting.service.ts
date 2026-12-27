@@ -171,29 +171,34 @@ export class ReportingService {
     const monthlyPayrollStatus = currentMonthRun?.status ?? 'NOT_GENERATED';
 
     const paidByRun = new Map<string, bigint>();
+    const paidByEntry = new Map<string, bigint>();
     for (const p of payments) {
       if (p.status === 'PAID') {
         paidByRun.set(p.payrollRunId, (paidByRun.get(p.payrollRunId) ?? 0n) + p.amountMinor);
+        paidByEntry.set(p.payrollEntryId, (paidByEntry.get(p.payrollEntryId) ?? 0n) + p.amountMinor);
       }
     }
 
     let pendingSalaryPaymentsMinor = 0n;
     let pendingSalaryPaymentsCount = 0;
-    for (const run of activeRuns) {
-      if (run.status === 'FINALIZED' || run.status === 'PAID') {
-        const paid = paidByRun.get(run.id) ?? 0n;
-        const rem = run.totalNetMinor > paid ? run.totalNetMinor - paid : 0n;
-        if (rem > 0n) {
-          pendingSalaryPaymentsMinor += rem;
-          const entries = await this.payrollRepo.listEntriesForRun(ctx, run.id);
-          for (const e of entries) {
-            const entryPaid = payments
-              .filter((p) => p.payrollEntryId === e.id && p.status === 'PAID')
-              .reduce((s, p) => s + p.amountMinor, 0n);
-            if (e.netPayMinor > entryPaid) {
-              pendingSalaryPaymentsCount++;
-            }
-          }
+
+    const runsWithPending = activeRuns.filter((run) => {
+      if (run.status !== 'FINALIZED' && run.status !== 'PAID') return false;
+      const paid = paidByRun.get(run.id) ?? 0n;
+      if (run.totalNetMinor <= paid) return false;
+      pendingSalaryPaymentsMinor += run.totalNetMinor - paid;
+      return true;
+    });
+
+    if (runsWithPending.length > 0) {
+      const pendingRunEntries = await this.payrollRepo.listEntriesForRuns(
+        ctx,
+        runsWithPending.map((r) => r.id),
+      );
+      for (const e of pendingRunEntries) {
+        const entryPaid = paidByEntry.get(e.id) ?? 0n;
+        if (e.netPayMinor > entryPaid) {
+          pendingSalaryPaymentsCount++;
         }
       }
     }

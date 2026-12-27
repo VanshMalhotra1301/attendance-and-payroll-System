@@ -456,11 +456,7 @@ export async function getEmployeeDashboardData() {
     container.services.company.listShifts(ctx),
   ]);
 
-  const slipDetails = await Promise.all(
-    payslipsPage.items.slice(0, 12).map((p) => container.services.payroll.getPayslipById(ctx, p.id)),
-  );
-
-  const bonusItems = slipDetails.flatMap((detail) => {
+  const bonusItems = payslipsPage.items.slice(0, 12).flatMap((detail) => {
     const rawItems = Array.isArray(detail.snapshot.lineItems)
       ? (detail.snapshot.lineItems as Array<{
           id?: string;

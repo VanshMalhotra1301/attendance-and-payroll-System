@@ -6,6 +6,7 @@ import {
   enforceApiRateLimit,
   errorResponse,
   extractClientKey,
+  extractRequestIp,
   getRequestId,
   okResponse,
   parseJsonBody,
@@ -62,7 +63,7 @@ export async function POST(request: Request) {
     }
 
     const res = await getContainer().services.auth.bootstrapInitialOwner(body, {
-      ipAddress: request.headers.get('x-forwarded-for') ?? request.headers.get('x-real-ip'),
+      ipAddress: extractRequestIp(request),
       requestId,
       appUrl: process.env.APP_URL,
     });

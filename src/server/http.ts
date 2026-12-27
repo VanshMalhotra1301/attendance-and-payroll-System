@@ -212,6 +212,7 @@ export async function parseJsonBody<S extends ZodTypeAny>(
 }
 
 export {
+  extractRequestIp,
   getOptionalAuthenticatedUser,
   requireAnyPermission,
   requireAuthenticatedUser,

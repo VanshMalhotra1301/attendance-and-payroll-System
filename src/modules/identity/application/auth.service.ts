@@ -667,21 +667,25 @@ export class AuthService {
     const claims = await this.tokens.verifySessionToken(rawToken);
     if (!claims) return null;
 
-    const session = await this.identityRepo.findSessionById(claims.sid);
+    const [sessionWithUser, settings] = await Promise.all([
+      this.identityRepo.findSessionWithUserById(claims.sid),
+      this.companyRepo.getOrganisationSettings(),
+    ]);
+    if (!sessionWithUser) return null;
+
+    const { session, user } = sessionWithUser;
     const now = this.clock.now();
-    if (!session || session.revokedAt !== null || session.expiresAt <= now) {
+    if (session.revokedAt !== null || session.expiresAt <= now) {
       return null;
     }
 
-    const user = await this.identityRepo.findUserById(session.userId);
-    if (!user || user.status !== 'ACTIVE' || user.sessionVersion !== claims.ver) {
+    if (user.status !== 'ACTIVE' || user.sessionVersion !== claims.ver) {
       return null;
     }
     if (user.lockedUntil && user.lockedUntil > now) {
       return null;
     }
 
-    const settings = await this.companyRepo.getOrganisationSettings();
     const orgTimezone = settings?.timezone ?? 'Asia/Kolkata';
     const orgCurrency = settings?.currency ?? 'INR';
     const permissions = resolveEffectivePermissions(
@@ -722,11 +726,11 @@ export class AuthService {
     // Keep session lastSeenAt fresh when idle > 60s
     if (now.getTime() - session.lastSeenAt.getTime() > 60_000) {
       try {
-        await this.identityRepo.updateSession({
-          ...session,
-          lastSeenAt: now,
-          ipAddress: ipAddress ?? session.ipAddress,
-        });
+        await this.identityRepo.touchSessionActivity(
+          session.id,
+          now,
+          ipAddress ?? session.ipAddress,
+        );
       } catch {
         // Non-fatal activity timestamp refresh
       }
@@ -1312,7 +1316,7 @@ export class AuthService {
     this.assertCanManageTargetUser(ctx, target);
 
     const [sessions, attemptsPage, emp] = await Promise.all([
-      this.identityRepo.listSessionsForUser(userId, true),
+      this.identityRepo.listSessionsForUser(userId, false),
       this.identityRepo.listLoginAttempts({ userId }, { page: 1, pageSize: 20 }),
       target.employeeId ? this.employeeRepo.findById(ctx, target.employeeId) : Promise.resolve(null),
     ]);
@@ -2118,29 +2122,27 @@ export class AuthService {
     meta?: { requestId?: string; ipAddress?: string | null },
   ): Promise<void> {
     this.assertModeAllowed();
-    const existing = await this.identityRepo.findSessionById(sessionId);
-    if (existing && existing.revokedAt === null) {
-      const user = await this.identityRepo.findUserById(existing.userId);
+    const found = await this.identityRepo.findSessionWithUserById(sessionId);
+    if (found && found.session.revokedAt === null) {
+      const { session: existing, user } = found;
       const now = this.clock.now();
       await this.uow.runInTransaction(async (tx) => {
-        await this.identityRepo.updateSession({ ...existing, revokedAt: now }, tx);
-        if (user) {
-          await this.audit.record(
-            {
-              actorUserId: user.id,
-              role: user.role,
-              requestId: meta?.requestId ?? this.ids.nextId(),
-              ipAddress: meta?.ipAddress ?? existing.ipAddress,
-            },
-            {
-              module: 'AUTH',
-              action: 'USER_LOGOUT',
-              entityType: 'UserSession',
-              entityId: sessionId,
-            },
-            tx,
-          );
-        }
+        await this.identityRepo.revokeSessionById(sessionId, now, tx);
+        await this.audit.record(
+          {
+            actorUserId: user.id,
+            role: user.role,
+            requestId: meta?.requestId ?? this.ids.nextId(),
+            ipAddress: meta?.ipAddress ?? existing.ipAddress,
+          },
+          {
+            module: 'AUTH',
+            action: 'USER_LOGOUT',
+            entityType: 'UserSession',
+            entityId: sessionId,
+          },
+          tx,
+        );
       });
     }
   }

@@ -30,6 +30,10 @@ export interface PayrollRepository {
   saveRun(ctx: OrgContext, run: PayrollRun, expectedVersion?: number, tx?: TransactionScope): Promise<void>;
 
   listEntriesForRun(ctx: OrgContext, payrollRunId: string): Promise<readonly PayrollEntry[]>;
+  listEntriesForRuns(
+    ctx: OrgContext,
+    payrollRunIds: readonly string[],
+  ): Promise<readonly PayrollEntry[]>;
   findEntryById(ctx: OrgContext, entryId: string): Promise<PayrollEntry | null>;
   saveEntry(ctx: OrgContext, entry: PayrollEntry, tx?: TransactionScope): Promise<void>;
   saveEntriesForRun(ctx: OrgContext, payrollRunId: string, entries: readonly PayrollEntry[], tx?: TransactionScope): Promise<void>;
@@ -55,7 +59,16 @@ export interface PayrollRepository {
     filter: { readonly employeeId?: string },
     pagination: PaginationParams,
   ): Promise<PaginatedResult<EmployeeAdvance>>;
-  findAdvanceById(ctx: OrgContext, advanceId: string): Promise<EmployeeAdvance | null>;
+  findAdvanceById(
+    ctx: OrgContext,
+    advanceId: string,
+    tx?: TransactionScope,
+  ): Promise<EmployeeAdvance | null>;
+  listAdvancesByIds(
+    ctx: OrgContext,
+    advanceIds: readonly string[],
+    tx?: TransactionScope,
+  ): Promise<readonly EmployeeAdvance[]>;
   saveAdvance(
     ctx: OrgContext,
     advance: EmployeeAdvance,
@@ -64,5 +77,10 @@ export interface PayrollRepository {
   ): Promise<void>;
   listAdvanceRepayments(ctx: OrgContext, advanceId: string): Promise<readonly AdvanceRepayment[]>;
   listAdvanceRepaymentsForEntry(ctx: OrgContext, payrollEntryId: string): Promise<readonly AdvanceRepayment[]>;
+  listAdvanceRepaymentsForEntries(
+    ctx: OrgContext,
+    payrollEntryIds: readonly string[],
+    tx?: TransactionScope,
+  ): Promise<readonly AdvanceRepayment[]>;
   appendAdvanceRepayment(ctx: OrgContext, repayment: AdvanceRepayment, tx?: TransactionScope): Promise<void>;
 }

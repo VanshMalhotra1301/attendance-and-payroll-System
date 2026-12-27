@@ -395,6 +395,8 @@ export function UsersRolesPanel({
     void refreshActivity();
   }
 
+  const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
+
   async function handleRevokeAllSessions(user: UserRoleSummaryDto) {
     if (!window.confirm(`Revoke all active login sessions for ${user.fullName} (${user.email})?`)) {
       return;
@@ -414,6 +416,39 @@ export function UsersRolesPanel({
       setDetailUser((prev) => (prev ? { ...prev, activeSessions: [] } : null));
     }
     void refreshActivity();
+  }
+
+  async function handleRevokeSingleSession(user: UserRoleSummaryDto, sessionId: string) {
+    if (!window.confirm(`Revoke this individual session for ${user.fullName} (${user.email})?`)) {
+      return;
+    }
+    setRevokingSessionId(sessionId);
+    try {
+      const res = await fetch(`/api/v1/users/${user.id}/revoke-sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          reason: 'Administrator individual session revocation',
+        }),
+      });
+      if (!res.ok) {
+        const json = (await res.json()) as { error?: { message: string } };
+        toast({ title: 'Revoke failed', description: json.error?.message, variant: 'error' });
+        return;
+      }
+      toast({ title: 'Session Revoked', description: `${user.email} device signed out.`, variant: 'success' });
+      if (detailUser?.id === user.id) {
+        setDetailUser((prev) =>
+          prev
+            ? { ...prev, activeSessions: prev.activeSessions.filter((s) => s.id !== sessionId) }
+            : null,
+        );
+      }
+      void refreshActivity();
+    } finally {
+      setRevokingSessionId(null);
+    }
   }
 
   async function handleToggleStatusQuick(user: UserRoleSummaryDto) {
@@ -1192,14 +1227,40 @@ export function UsersRolesPanel({
                   <p className="text-muted-foreground">No active sessions.</p>
                 ) : (
                   detailUser.activeSessions.map((s) => (
-                    <div key={s.id} className="flex items-center justify-between rounded border p-2.5">
-                      <div>
-                        <div className="font-medium">{s.deviceLabel}</div>
+                    <div
+                      key={s.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border p-2.5"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                          <span>{s.deviceLabel}</span>
+                          <Badge variant="secondary" className="text-[10px]">
+                            {s.browserName}
+                          </Badge>
+                          {s.rememberMe && (
+                            <Badge variant="outline" className="text-[10px]">
+                              Remembered
+                            </Badge>
+                          )}
+                        </div>
                         <div className="text-[11px] text-muted-foreground">
-                          IP: {s.ipAddress ?? '—'} · Last activity:{' '}
+                          IP: {s.ipAddress ?? '—'} · Signed in:{' '}
+                          {new Date(s.createdAt).toLocaleString()} · Last activity:{' '}
                           {new Date(s.lastSeenAt).toLocaleString()}
                         </div>
+                        <div className="text-[10px] text-muted-foreground">
+                          Expires: {new Date(s.expiresAt).toLocaleString()}
+                        </div>
                       </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={revokingSessionId === s.id}
+                        onClick={() => void handleRevokeSingleSession(detailUser, s.id)}
+                        className="text-xs"
+                      >
+                        {revokingSessionId === s.id ? 'Revoking...' : 'Revoke Session'}
+                      </Button>
                     </div>
                   ))
                 )}

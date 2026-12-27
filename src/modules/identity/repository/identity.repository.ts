@@ -27,8 +27,16 @@ export interface IdentityRepository {
 
   createSession(session: UserSession, tx?: TransactionScope): Promise<void>;
   findSessionById(sessionId: string): Promise<UserSession | null>;
+  findSessionWithUserById(
+    sessionId: string,
+  ): Promise<{ readonly session: UserSession; readonly user: User } | null>;
   listSessionsForUser(userId: string, includeRevoked?: boolean): Promise<readonly UserSession[]>;
   updateSession(session: UserSession, tx?: TransactionScope): Promise<void>;
+  touchSessionActivity(
+    sessionId: string,
+    lastSeenAt: Date,
+    ipAddress: string | null,
+  ): Promise<void>;
   revokeSessionById(sessionId: string, revokedAt: Date, tx?: TransactionScope): Promise<void>;
   revokeUserSessions(userId: string, revokedAt: Date, tx?: TransactionScope): Promise<void>;
   revokeOtherUserSessions(

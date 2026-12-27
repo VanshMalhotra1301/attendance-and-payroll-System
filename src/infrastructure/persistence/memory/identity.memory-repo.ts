@@ -65,6 +65,19 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     return found ? structuredClone(found) : null;
   }
 
+  async findSessionWithUserById(
+    sessionId: string,
+  ): Promise<{ readonly session: UserSession; readonly user: User } | null> {
+    const session = this.store.userSessions.get(sessionId);
+    if (!session) return null;
+    const user = this.store.users.get(session.userId);
+    if (!user) return null;
+    return {
+      session: structuredClone(session),
+      user: structuredClone(user),
+    };
+  }
+
   async listSessionsForUser(userId: string, includeRevoked = false): Promise<readonly UserSession[]> {
     return Array.from(this.store.userSessions.values())
       .filter((s) => s.userId === userId)
@@ -75,6 +88,21 @@ export class InMemoryIdentityRepository implements IdentityRepository {
 
   async updateSession(session: UserSession): Promise<void> {
     this.store.userSessions.set(session.id, structuredClone(session));
+  }
+
+  async touchSessionActivity(
+    sessionId: string,
+    lastSeenAt: Date,
+    ipAddress: string | null,
+  ): Promise<void> {
+    const existing = this.store.userSessions.get(sessionId);
+    if (existing && existing.revokedAt === null) {
+      this.store.userSessions.set(sessionId, {
+        ...existing,
+        lastSeenAt,
+        ipAddress: ipAddress ?? existing.ipAddress,
+      });
+    }
   }
 
   async revokeSessionById(sessionId: string, revokedAt: Date): Promise<void> {
