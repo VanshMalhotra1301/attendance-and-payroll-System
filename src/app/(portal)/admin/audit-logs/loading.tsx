@@ -2,9 +2,11 @@ import { CardGridSkeleton, TableSkeleton } from '@components/ui/skeleton';
 
 export default function AuditLogsLoading() {
   return (
-    <div className="container space-y-6 py-8">
-      <CardGridSkeleton count={4} />
-      <TableSkeleton rows={8} />
+    <div className="space-y-6">
+      <CardGridSkeleton count={3} />
+      <div className="rounded-lg border bg-card p-6">
+        <TableSkeleton rows={8} cols={5} />
+      </div>
     </div>
   );
 }

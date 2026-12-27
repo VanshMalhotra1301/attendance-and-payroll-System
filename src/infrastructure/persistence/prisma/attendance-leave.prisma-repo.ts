@@ -32,6 +32,7 @@ import type {
 } from '@modules/leave/domain/leave';
 import type { LeaveRepository } from '@modules/leave/repository/leave.repository';
 import {
+  fetchPaginatedRows,
   fromUtcDate,
   mapPrismaConflictError,
   toNullableJsonSafe,
@@ -164,16 +165,17 @@ export class PrismaAttendanceRepository implements AttendanceRepository {
       };
     }
 
-    const skip = (pagination.page - 1) * pagination.pageSize;
-    const [total, rows] = await Promise.all([
-      db.attendanceRecord.count({ where }),
-      db.attendanceRecord.findMany({
-        where,
-        orderBy: { attendanceDate: 'desc' },
-        skip,
-        take: pagination.pageSize,
-      }),
-    ]);
+    const { rows, total } = await fetchPaginatedRows(
+      pagination,
+      (skip, take) =>
+        db.attendanceRecord.findMany({
+          where,
+          orderBy: { attendanceDate: 'desc' },
+          skip,
+          take,
+        }),
+      () => db.attendanceRecord.count({ where }),
+    );
 
     return buildPaginatedResult(
       rows.map(mapAttendanceRecord),
@@ -349,16 +351,17 @@ export class PrismaAttendanceRepository implements AttendanceRepository {
     if (filter.employeeId) where.employeeId = filter.employeeId;
     if (filter.status) where.status = filter.status;
 
-    const skip = (pagination.page - 1) * pagination.pageSize;
-    const [total, rows] = await Promise.all([
-      db.attendanceRegularizationRequest.count({ where }),
-      db.attendanceRegularizationRequest.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: pagination.pageSize,
-      }),
-    ]);
+    const { rows, total } = await fetchPaginatedRows(
+      pagination,
+      (skip, take) =>
+        db.attendanceRegularizationRequest.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take,
+        }),
+      () => db.attendanceRegularizationRequest.count({ where }),
+    );
 
     return buildPaginatedResult(
       rows.map(mapRegularization),
@@ -436,12 +439,27 @@ export class PrismaAttendanceRepository implements AttendanceRepository {
 }
 
 export class PrismaLeaveRepository implements LeaveRepository {
+  private leaveTypesCache: {
+    readonly value: readonly LeaveType[];
+    readonly expiresAtMs: number;
+  } | null = null;
+  private static readonly LEAVE_CACHE_TTL_MS = 30_000;
+
   constructor(private readonly uow: PrismaUnitOfWork) {}
 
   async listLeaveTypes(_ctx: OrgContext): Promise<readonly LeaveType[]> {
+    const nowMs = Date.now();
+    if (this.leaveTypesCache && nowMs < this.leaveTypesCache.expiresAtMs) {
+      return this.leaveTypesCache.value.map((lt) => structuredClone(lt));
+    }
     const db = this.uow.resolveExecutor();
     const rows = await db.leaveType.findMany({ orderBy: { name: 'asc' } });
-    return rows.map(mapLeaveType);
+    const mapped = rows.map(mapLeaveType);
+    this.leaveTypesCache = {
+      value: mapped.map((lt) => structuredClone(lt)),
+      expiresAtMs: nowMs + PrismaLeaveRepository.LEAVE_CACHE_TTL_MS,
+    };
+    return mapped;
   }
 
   async findLeaveTypeById(_ctx: OrgContext, leaveTypeId: string): Promise<LeaveType | null> {
@@ -456,6 +474,7 @@ export class PrismaLeaveRepository implements LeaveRepository {
     tx?: TransactionScope,
   ): Promise<void> {
     const db = this.uow.resolveExecutor(tx);
+    this.leaveTypesCache = null;
     const payload = {
       code: leaveType.code,
       name: leaveType.name,
@@ -473,6 +492,7 @@ export class PrismaLeaveRepository implements LeaveRepository {
         create: { id: leaveType.id, createdAt: leaveType.createdAt, ...payload },
         update: payload,
       });
+      this.leaveTypesCache = null;
     } catch (error) {
       mapPrismaConflictError(error, `Leave type code "${leaveType.code}" already exists.`);
     }
@@ -573,16 +593,17 @@ export class PrismaLeaveRepository implements LeaveRepository {
     if (filter.employeeId) where.employeeId = filter.employeeId;
     if (filter.status) where.status = filter.status;
 
-    const skip = (pagination.page - 1) * pagination.pageSize;
-    const [total, rows] = await Promise.all([
-      db.leaveRequest.count({ where }),
-      db.leaveRequest.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: pagination.pageSize,
-      }),
-    ]);
+    const { rows, total } = await fetchPaginatedRows(
+      pagination,
+      (skip, take) =>
+        db.leaveRequest.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take,
+        }),
+      () => db.leaveRequest.count({ where }),
+    );
 
     return buildPaginatedResult(
       rows.map(mapLeaveRequest),

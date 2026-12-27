@@ -27,6 +27,7 @@ export interface AuditRecorder {
     ctx: OrgContext,
     filter: ActivityLogFilter,
     pagination: PaginationParams,
+    options?: { readonly skipActorNames?: boolean },
   ): Promise<PaginatedResult<ActivityLogDto>>;
 }
 
@@ -111,15 +112,17 @@ export class AuditService implements AuditRecorder {
     ctx: OrgContext,
     filter: ActivityLogFilter,
     pagination: PaginationParams,
+    options?: { readonly skipActorNames?: boolean },
   ): Promise<PaginatedResult<ActivityLogDto>> {
     authorizePermission(ctx, 'audit:read', 'Only authorised administrators may view system audit logs.');
     if (filter.fromDate && filter.toDate && filter.fromDate > filter.toDate) {
       throw new AppError('VALIDATION_ERROR', 'Audit log fromDate cannot exceed toDate.');
     }
 
+    const shouldLoadActors = Boolean(this.identityRepo) && !options?.skipActorNames;
     const [page, users] = await Promise.all([
       this.repo.list(ctx, filter, pagination),
-      this.identityRepo ? this.identityRepo.listUsers() : Promise.resolve([]),
+      shouldLoadActors ? this.identityRepo!.listUserDirectory() : Promise.resolve([]),
     ]);
     const userMap = new Map(users.map((u) => [u.id, u.fullName]));
 

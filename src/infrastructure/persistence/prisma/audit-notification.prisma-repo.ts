@@ -17,7 +17,7 @@ import type {
 } from '@modules/audit/repository/activity-log.repository';
 import type { NotificationOutbox } from '@modules/notification/domain/notification';
 import type { NotificationRepository } from '@modules/notification/repository/notification.repository';
-import { toJsonSafe, toNullableJsonSafe } from './prisma-helpers';
+import { fetchPaginatedRows, toJsonSafe, toNullableJsonSafe } from './prisma-helpers';
 import type { PrismaUnitOfWork } from './prisma-unit-of-work';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -115,16 +115,17 @@ export class PrismaActivityLogRepository implements ActivityLogRepository {
       where.OR = orClauses;
     }
 
-    const skip = (pagination.page - 1) * pagination.pageSize;
-    const [total, rows] = await Promise.all([
-      db.activityLog.count({ where }),
-      db.activityLog.findMany({
-        where,
-        orderBy: { occurredAt: 'desc' },
-        skip,
-        take: pagination.pageSize,
-      }),
-    ]);
+    const { rows, total } = await fetchPaginatedRows(
+      pagination,
+      (skip, take) =>
+        db.activityLog.findMany({
+          where,
+          orderBy: { occurredAt: 'desc' },
+          skip,
+          take,
+        }),
+      () => db.activityLog.count({ where }),
+    );
 
     return buildPaginatedResult(rows.map(mapActivityLog), total, pagination.page, pagination.pageSize);
   }

@@ -1,7 +1,8 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import dynamic from 'next/dynamic';
+import { EMPLOYEE_TAB_CHANGE_EVENT } from '@components/layout/portal-shell';
 import {
   Award,
   Bell,
@@ -130,6 +131,23 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
       return next;
     });
   }
+
+  useEffect(() => {
+    if (props.initialTab) {
+      handleTabChange(props.initialTab);
+    }
+  }, [props.initialTab]);
+
+  useEffect(() => {
+    const onTabSwitch = (event: Event) => {
+      const nextTab = (event as CustomEvent<EmployeePortalTab>).detail;
+      if (nextTab) {
+        handleTabChange(nextTab);
+      }
+    };
+    window.addEventListener(EMPLOYEE_TAB_CHANGE_EVENT, onTabSwitch);
+    return () => window.removeEventListener(EMPLOYEE_TAB_CHANGE_EVENT, onTabSwitch);
+  }, []);
 
   // Attendance & punch state
   const [attendance, setAttendance] = useState<AttendanceRecordDto[]>(() => [...props.initialAttendance]);

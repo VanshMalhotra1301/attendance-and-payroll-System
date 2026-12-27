@@ -22,6 +22,9 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   outputFileTracingRoot: path.join(__dirname),
   serverExternalPackages: ['@prisma/client', 'prisma'],
+  experimental: {
+    optimizePackageImports: ['lucide-react', 'recharts'],
+  },
   async headers() {
     const baseHeaders = [
       { key: 'X-Content-Type-Options', value: 'nosniff' },

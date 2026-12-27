@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { AppError, type LocalDateString } from '@shared/kernel';
+import type { PaginationParams } from '@shared/persistence';
 
 export function toUtcDate(localDate: LocalDateString): Date {
   return new Date(`${localDate}T00:00:00.000Z`);
@@ -59,4 +60,22 @@ export function mapPrismaConflictError(error: unknown, fallbackMessage: string):
     throw new AppError('CONFLICT', fallbackMessage);
   }
   throw error;
+}
+
+export async function fetchPaginatedRows<T>(
+  pagination: PaginationParams,
+  fetchRows: (skip: number, take: number) => Promise<T[]>,
+  countRows: () => Promise<number>,
+): Promise<{ rows: T[]; total: number }> {
+  const skip = (pagination.page - 1) * pagination.pageSize;
+  if (pagination.page > 1) {
+    const [rows, total] = await Promise.all([
+      fetchRows(skip, pagination.pageSize),
+      countRows(),
+    ]);
+    return { rows, total };
+  }
+  const rows = await fetchRows(skip, pagination.pageSize);
+  const total = rows.length < pagination.pageSize ? rows.length : await countRows();
+  return { rows, total };
 }

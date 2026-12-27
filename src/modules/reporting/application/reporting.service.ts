@@ -82,6 +82,18 @@ export class ReportingService {
   async getAdminAnalytics(
     ctx: OrgContext,
     query: AnalyticsQuery = {},
+    prefetched?: {
+      readonly pendingRegularizationsCount?: number;
+      readonly recentActivity?: readonly {
+        readonly id: string;
+        readonly module: string;
+        readonly action: string;
+        readonly entityType: string;
+        readonly entityId: string | null;
+        readonly actorRole: string;
+        readonly occurredAt: string;
+      }[];
+    },
   ): Promise<AdminAnalyticsDto> {
     authorizeAnyPermission(
       ctx,
@@ -125,7 +137,9 @@ export class ReportingService {
         { fromDate: monthStart, toDate: monthEnd },
         { page: 1, pageSize: 5000 },
       ),
-      this.attendanceRepo.listRegularizations(ctx, { status: 'PENDING' }, { page: 1, pageSize: 500 }),
+      prefetched?.pendingRegularizationsCount !== undefined
+        ? Promise.resolve({ items: [], totalItems: 0, page: 1, pageSize: 500, totalPages: 1 })
+        : this.attendanceRepo.listRegularizations(ctx, { status: 'PENDING' }, { page: 1, pageSize: 500 }),
       this.leaveRepo.listLeaveTypes(ctx),
       this.leaveRepo.listRequests(ctx, {}, { page: 1, pageSize: 1000 }),
       this.payrollRepo.findDefaultPolicy(ctx),
@@ -138,7 +152,7 @@ export class ReportingService {
       canViewPayrollMetrics
         ? this.payrollRepo.listAdvances(ctx, {}, { page: 1, pageSize: 500 })
         : Promise.resolve({ items: [], totalItems: 0, page: 1, pageSize: 500, totalPages: 1 }),
-      canViewAuditLogs
+      canViewAuditLogs && !prefetched?.recentActivity
         ? this.activityLogRepo.list(ctx, {}, { page: 1, pageSize: 10 })
         : Promise.resolve({ items: [], totalItems: 0, page: 1, pageSize: 10, totalPages: 1 }),
     ]);
@@ -335,7 +349,9 @@ export class ReportingService {
         activeAdvancesOutstandingMinor: canViewPayrollMetrics
           ? Number(activeAdvancesOutstandingMinor)
           : null,
-        pendingApprovalsCount: pendingLeavesCount + regularizationsPage.items.length,
+        pendingApprovalsCount:
+          pendingLeavesCount +
+          (prefetched?.pendingRegularizationsCount ?? regularizationsPage.items.length),
       },
       attendanceTrends,
       payrollTrends: canViewPayrollMetrics ? buildPayrollTrends(runsPage.items, payments) : [],
@@ -344,15 +360,17 @@ export class ReportingService {
       departmentHeadcounts: Array.from(deptCounts.entries())
         .map(([department, count]) => ({ department, count }))
         .sort((a, b) => b.count - a.count),
-      recentActivity: logsPage.items.map((l) => ({
-        id: l.id,
-        module: l.module,
-        action: l.action,
-        entityType: l.entityType,
-        entityId: l.entityId,
-        actorRole: l.actorRole,
-        occurredAt: l.occurredAt.toISOString(),
-      })),
+      recentActivity: prefetched?.recentActivity
+        ? prefetched.recentActivity.map((item) => ({ ...item }))
+        : logsPage.items.map((l) => ({
+            id: l.id,
+            module: l.module,
+            action: l.action,
+            entityType: l.entityType,
+            entityId: l.entityId,
+            actorRole: l.actorRole,
+            occurredAt: l.occurredAt.toISOString(),
+          })),
     };
   }
 

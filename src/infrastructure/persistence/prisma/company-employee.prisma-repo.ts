@@ -34,6 +34,7 @@ import type {
 } from '@modules/employee/domain/employee';
 import type { EmployeeFilter, EmployeeRepository } from '@modules/employee/repository/employee.repository';
 import {
+  fetchPaginatedRows,
   fromUtcDate,
   fromUtcDateOrNull,
   mapPrismaConflictError,
@@ -235,7 +236,7 @@ export class PrismaCompanyStructureRepository implements CompanyStructureReposit
     readonly value: readonly Designation[];
     readonly expiresAtMs: number;
   } | null = null;
-  private static readonly SETTINGS_CACHE_TTL_MS = 10_000;
+  private static readonly SETTINGS_CACHE_TTL_MS = 30_000;
 
   constructor(private readonly uow: PrismaUnitOfWork) {}
 
@@ -550,16 +551,17 @@ export class PrismaEmployeeRepository implements EmployeeRepository {
             ? [{ status: dir }]
             : [{ employeeCode: dir }];
 
-    const skip = (pagination.page - 1) * pagination.pageSize;
-    const [total, rows] = await Promise.all([
-      db.employee.count({ where }),
-      db.employee.findMany({
-        where,
-        orderBy,
-        skip,
-        take: pagination.pageSize,
-      }),
-    ]);
+    const { rows, total } = await fetchPaginatedRows(
+      pagination,
+      (skip, take) =>
+        db.employee.findMany({
+          where,
+          orderBy,
+          skip,
+          take,
+        }),
+      () => db.employee.count({ where }),
+    );
 
     return buildPaginatedResult(rows.map(mapEmployee), total, pagination.page, pagination.pageSize);
   }

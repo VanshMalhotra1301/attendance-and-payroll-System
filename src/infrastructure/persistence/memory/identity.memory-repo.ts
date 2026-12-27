@@ -12,6 +12,7 @@ import type {
 import type {
   IdentityRepository,
   LoginAttemptFilter,
+  UserDirectoryEntry,
 } from '@modules/identity/repository/identity.repository';
 import type { InMemoryDatabaseSnapshot } from './memory-store';
 
@@ -227,6 +228,17 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     if (existing) {
       this.store.mfaRecoveryCodes.set(codeId, { ...existing, usedAt });
     }
+  }
+
+  async listUserDirectory(): Promise<readonly UserDirectoryEntry[]> {
+    return Array.from(this.store.users.values())
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      .map((u) => ({
+        id: u.id,
+        fullName: u.fullName,
+        email: u.email,
+        role: u.role,
+      }));
   }
 
   async deleteUser(userId: string): Promise<void> {

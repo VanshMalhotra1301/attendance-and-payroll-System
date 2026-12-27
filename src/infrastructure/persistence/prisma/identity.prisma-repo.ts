@@ -29,8 +29,9 @@ import type {
 import type {
   IdentityRepository,
   LoginAttemptFilter,
+  UserDirectoryEntry,
 } from '@modules/identity/repository/identity.repository';
-import { mapPrismaConflictError, toJsonSafe } from './prisma-helpers';
+import { fetchPaginatedRows, mapPrismaConflictError, toJsonSafe } from './prisma-helpers';
 import type { PrismaUnitOfWork } from './prisma-unit-of-work';
 
 function mapUser(row: PrismaUser): User {
@@ -153,6 +154,14 @@ export class PrismaIdentityRepository implements IdentityRepository {
     const db = this.uow.resolveExecutor();
     const rows = await db.user.findMany({ orderBy: { createdAt: 'asc' } });
     return rows.map(mapUser);
+  }
+
+  async listUserDirectory(): Promise<readonly UserDirectoryEntry[]> {
+    const db = this.uow.resolveExecutor();
+    return db.user.findMany({
+      select: { id: true, fullName: true, email: true, role: true },
+      orderBy: { createdAt: 'asc' },
+    });
   }
 
   async findUserById(userId: string): Promise<User | null> {
@@ -460,16 +469,17 @@ export class PrismaIdentityRepository implements IdentityRepository {
       };
     }
 
-    const skip = (pagination.page - 1) * pagination.pageSize;
-    const [total, rows] = await Promise.all([
-      db.loginAttempt.count({ where }),
-      db.loginAttempt.findMany({
-        where,
-        orderBy: { occurredAt: 'desc' },
-        skip,
-        take: pagination.pageSize,
-      }),
-    ]);
+    const { rows, total } = await fetchPaginatedRows(
+      pagination,
+      (skip, take) =>
+        db.loginAttempt.findMany({
+          where,
+          orderBy: { occurredAt: 'desc' },
+          skip,
+          take,
+        }),
+      () => db.loginAttempt.count({ where }),
+    );
 
     return buildPaginatedResult(
       rows.map(mapLoginAttempt),

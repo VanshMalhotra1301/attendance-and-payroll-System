@@ -300,23 +300,25 @@ export async function getAuditLogsPageData() {
   }
 
   const container = getContainer();
-  const [settings, logsPage, users] = await Promise.all([
+  const [settings, rawLogs, userOptions] = await Promise.all([
     container.services.company.getSettings(ctx),
-    container.services.audit.listLogs(ctx, {}, { page: 1, pageSize: 50 }),
-    container.repositories.identity.listUsers(),
+    container.services.audit.listLogs(ctx, {}, { page: 1, pageSize: 50 }, { skipActorNames: true }),
+    container.repositories.identity.listUserDirectory(),
   ]);
 
-  const userOptions = users.map((u) => ({
-    id: u.id,
-    fullName: u.fullName,
-    email: u.email,
-    role: u.role,
-  }));
+  const userMap = new Map(userOptions.map((u) => [u.id, u.fullName]));
+  const initialLogs = {
+    ...rawLogs,
+    items: rawLogs.items.map((item) => ({
+      ...item,
+      actorName: item.actorUserId ? (userMap.get(item.actorUserId) ?? null) : null,
+    })),
+  };
 
   return {
     actor: session.actor,
     settings,
-    initialLogs: logsPage,
+    initialLogs,
     userOptions,
   };
 }
@@ -335,24 +337,47 @@ export async function getUsersRolesPageData() {
   }
 
   const container = getContainer();
-  const [settings, users, employeesPage, activity] = await Promise.all([
+  const [settings, rawUsers, allEmployeesPage, activity] = await Promise.all([
     container.services.company.getSettings(ctx),
-    container.services.auth.listUsers(ctx),
+    container.repositories.identity.listUsers(),
     container.services.employee.listEmployees(
       ctx,
-      { includeArchived: false },
+      { includeArchived: true },
       { page: 1, pageSize: 200, sortBy: 'employeeCode', sortOrder: 'asc' },
     ),
-    container.services.auth.listAuthActivity(ctx, {}, { page: 1, pageSize: 30 }),
+    container.services.auth.listAuthActivity(ctx, {}, { page: 1, pageSize: 30 }, []),
   ]);
+
+  // Share the single rawUsers directory with activity filtering when Admin actor (re-filter without extra SQL query)
+  const isOwner = hasPermission(ctx, 'users:manage');
+  const ownerIds = new Set(rawUsers.filter((u) => u.role === 'OWNER').map((u) => u.id));
+  const filteredActivity = isOwner
+    ? activity
+    : {
+        ...activity,
+        loginAttempts: {
+          ...activity.loginAttempts,
+          items: activity.loginAttempts.items.filter(
+            (a) => !a.userId || !ownerIds.has(a.userId),
+          ),
+        },
+      };
+
+  const users = await container.services.auth.listUsers(ctx, undefined, {
+    users: rawUsers,
+    employees: allEmployeesPage.items,
+  });
+  const activeEmployees = allEmployeesPage.items.filter(
+    (e) => !e.archivedAt && e.status !== 'TERMINATED',
+  );
 
   return {
     actor: session.actor,
-    isOwner: hasPermission(ctx, 'users:manage'),
+    isOwner,
     settings,
     users: users as readonly UserRoleSummaryDto[],
-    employees: employeesPage.items,
-    initialActivity: activity,
+    employees: activeEmployees,
+    initialActivity: filteredActivity,
   };
 }
 

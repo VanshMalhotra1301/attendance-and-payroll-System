@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useState, type MouseEvent, type ReactNode } from 'react';
 import Link from 'next/link';
 import {
   Building2,
@@ -71,6 +71,8 @@ export interface DashboardShellProps {
   navItems: readonly SidebarNavItem[];
   activeNavId: string;
   headerActions?: ReactNode;
+  isNavigating?: boolean;
+  onNavigate?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void;
   children: ReactNode;
 }
 
@@ -81,6 +83,8 @@ export function DashboardShell({
   navItems,
   activeNavId,
   headerActions,
+  isNavigating = false,
+  onNavigate,
   children,
 }: DashboardShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -127,8 +131,10 @@ export function DashboardShell({
             <Link
               key={item.id}
               href={item.href}
-              onClick={() => {
+              prefetch={true}
+              onClick={(e) => {
                 setMobileNavOpen(false);
+                onNavigate?.(item.href, e);
                 item.onClick?.();
               }}
               className={cn(
@@ -149,6 +155,11 @@ export function DashboardShell({
         {actor.employeeId && (
           <Link
             href="/employee"
+            prefetch={true}
+            onClick={(e) => {
+              setMobileNavOpen(false);
+              onNavigate?.('/employee', e);
+            }}
             className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground hover:text-foreground"
           >
             <UserCheck className="h-3.5 w-3.5 text-primary" />
@@ -157,7 +168,17 @@ export function DashboardShell({
         )}
         <Link
           href="/account"
-          className="flex items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground hover:text-foreground"
+          prefetch={true}
+          onClick={(e) => {
+            setMobileNavOpen(false);
+            onNavigate?.('/account', e);
+          }}
+          className={cn(
+            'flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs transition-colors',
+            activeNavId === 'account'
+              ? 'border-primary bg-primary/10 font-medium text-primary'
+              : 'bg-muted/40 text-muted-foreground hover:text-foreground',
+          )}
         >
           <span className="flex items-center gap-2 truncate">
             <LockKeyhole className="h-3.5 w-3.5 shrink-0 text-primary" />
@@ -264,6 +285,11 @@ export function DashboardShell({
               </div>
             </div>
           </div>
+          {isNavigating && (
+            <div className="h-0.5 w-full overflow-hidden bg-primary/15" aria-hidden="true">
+              <div className="animate-nav-progress h-full w-1/3 bg-primary" />
+            </div>
+          )}
         </header>
 
         <main className="flex-1 p-4 lg:p-8">{children}</main>

@@ -32,6 +32,7 @@ import type {
 } from '@modules/payroll/domain/payroll';
 import type { PayrollRepository } from '@modules/payroll/repository/payroll.repository';
 import {
+  fetchPaginatedRows,
   fromUtcDate,
   halfDaysToDecimalString,
   mapPrismaConflictError,
@@ -245,12 +246,31 @@ function mapAdvanceRepayment(row: PrismaAdvanceRepayment): AdvanceRepayment {
 }
 
 export class PrismaPayrollRepository implements PayrollRepository {
+  private policiesCache: {
+    readonly value: readonly PayrollPolicy[];
+    readonly expiresAtMs: number;
+  } | null = null;
+  private componentsCache: {
+    readonly value: readonly SalaryComponent[];
+    readonly expiresAtMs: number;
+  } | null = null;
+  private static readonly PAYROLL_META_CACHE_TTL_MS = 30_000;
+
   constructor(private readonly uow: PrismaUnitOfWork) {}
 
   async listPolicies(_ctx: OrgContext): Promise<readonly PayrollPolicy[]> {
+    const nowMs = Date.now();
+    if (this.policiesCache && nowMs < this.policiesCache.expiresAtMs) {
+      return this.policiesCache.value.map((p) => structuredClone(p));
+    }
     const db = this.uow.resolveExecutor();
     const rows = await db.payrollPolicy.findMany({ orderBy: { createdAt: 'asc' } });
-    return rows.map(mapPolicy);
+    const mapped = rows.map(mapPolicy);
+    this.policiesCache = {
+      value: mapped.map((p) => structuredClone(p)),
+      expiresAtMs: nowMs + PrismaPayrollRepository.PAYROLL_META_CACHE_TTL_MS,
+    };
+    return mapped;
   }
 
   async findPolicyById(_ctx: OrgContext, policyId: string): Promise<PayrollPolicy | null> {
@@ -259,10 +279,9 @@ export class PrismaPayrollRepository implements PayrollRepository {
     return row ? mapPolicy(row) : null;
   }
 
-  async findDefaultPolicy(_ctx: OrgContext): Promise<PayrollPolicy | null> {
-    const db = this.uow.resolveExecutor();
-    const row = await db.payrollPolicy.findFirst({ where: { isDefault: true, isActive: true } });
-    return row ? mapPolicy(row) : null;
+  async findDefaultPolicy(ctx: OrgContext): Promise<PayrollPolicy | null> {
+    const policies = await this.listPolicies(ctx);
+    return policies.find((p) => p.isDefault && p.isActive) ?? null;
   }
 
   async savePolicy(
@@ -272,6 +291,7 @@ export class PrismaPayrollRepository implements PayrollRepository {
     tx?: TransactionScope,
   ): Promise<void> {
     const db = this.uow.resolveExecutor(tx);
+    this.policiesCache = null;
     const data = {
       name: policy.name,
       payCycleAnchorDay: policy.payCycleAnchorDay,
@@ -321,9 +341,18 @@ export class PrismaPayrollRepository implements PayrollRepository {
   }
 
   async listSalaryComponents(_ctx: OrgContext): Promise<readonly SalaryComponent[]> {
+    const nowMs = Date.now();
+    if (this.componentsCache && nowMs < this.componentsCache.expiresAtMs) {
+      return this.componentsCache.value.map((c) => structuredClone(c));
+    }
     const db = this.uow.resolveExecutor();
     const rows = await db.salaryComponent.findMany({ orderBy: { displayOrder: 'asc' } });
-    return rows.map(mapComponent);
+    const mapped = rows.map(mapComponent);
+    this.componentsCache = {
+      value: mapped.map((c) => structuredClone(c)),
+      expiresAtMs: nowMs + PrismaPayrollRepository.PAYROLL_META_CACHE_TTL_MS,
+    };
+    return mapped;
   }
 
   async saveSalaryComponent(
@@ -332,6 +361,7 @@ export class PrismaPayrollRepository implements PayrollRepository {
     tx?: TransactionScope,
   ): Promise<void> {
     const db = this.uow.resolveExecutor(tx);
+    this.componentsCache = null;
     const data = {
       code: component.code,
       name: component.name,
@@ -416,15 +446,16 @@ export class PrismaPayrollRepository implements PayrollRepository {
     pagination: PaginationParams,
   ): Promise<PaginatedResult<PayrollRun>> {
     const db = this.uow.resolveExecutor();
-    const skip = (pagination.page - 1) * pagination.pageSize;
-    const [total, rows] = await Promise.all([
-      db.payrollRun.count(),
-      db.payrollRun.findMany({
-        orderBy: [{ year: 'desc' }, { month: 'desc' }],
-        skip,
-        take: pagination.pageSize,
-      }),
-    ]);
+    const { rows, total } = await fetchPaginatedRows(
+      pagination,
+      (skip, take) =>
+        db.payrollRun.findMany({
+          orderBy: [{ year: 'desc' }, { month: 'desc' }],
+          skip,
+          take,
+        }),
+      () => db.payrollRun.count(),
+    );
     return buildPaginatedResult(rows.map(mapRun), total, pagination.page, pagination.pageSize);
   }
 
@@ -757,16 +788,17 @@ export class PrismaPayrollRepository implements PayrollRepository {
     if (filter.year) where.year = filter.year;
     if (filter.month) where.month = filter.month;
 
-    const skip = (pagination.page - 1) * pagination.pageSize;
-    const [total, rows] = await Promise.all([
-      db.payslip.count({ where }),
-      db.payslip.findMany({
-        where,
-        orderBy: { issuedAt: 'desc' },
-        skip,
-        take: pagination.pageSize,
-      }),
-    ]);
+    const { rows, total } = await fetchPaginatedRows(
+      pagination,
+      (skip, take) =>
+        db.payslip.findMany({
+          where,
+          orderBy: { issuedAt: 'desc' },
+          skip,
+          take,
+        }),
+      () => db.payslip.count({ where }),
+    );
 
     return buildPaginatedResult(rows.map(mapPayslip), total, pagination.page, pagination.pageSize);
   }
@@ -935,16 +967,17 @@ export class PrismaPayrollRepository implements PayrollRepository {
     const where: Prisma.EmployeeAdvanceWhereInput = {};
     if (filter.employeeId) where.employeeId = filter.employeeId;
 
-    const skip = (pagination.page - 1) * pagination.pageSize;
-    const [total, rows] = await Promise.all([
-      db.employeeAdvance.count({ where }),
-      db.employeeAdvance.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: pagination.pageSize,
-      }),
-    ]);
+    const { rows, total } = await fetchPaginatedRows(
+      pagination,
+      (skip, take) =>
+        db.employeeAdvance.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take,
+        }),
+      () => db.employeeAdvance.count({ where }),
+    );
     return buildPaginatedResult(rows.map(mapAdvance), total, pagination.page, pagination.pageSize);
   }
 

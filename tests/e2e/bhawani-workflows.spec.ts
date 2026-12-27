@@ -84,14 +84,31 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
     });
     await expect(page.getByRole('tab', { name: /Payroll/i })).toBeVisible();
 
-    await page.goto('/admin/users');
+    await page.getByRole('link', { name: 'Users & Access', exact: true }).first().click();
+    await expect(page).toHaveURL(/\/admin\/users/, { timeout: 20_000 });
+    await expect(page.getByRole('heading', { name: 'Users & Access' })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('heading', { name: 'User Accounts' })).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText('admin@bhawaniauto.local')).toBeVisible();
     await expect(page.getByText(/HR_MANAGER|ACCOUNTS_MANAGER/)).toHaveCount(0);
 
-    await page.goto('/admin/audit-logs');
+    await page.getByRole('link', { name: 'Reports', exact: true }).first().click();
+    await expect(page).toHaveURL(/\/admin\/reports/, { timeout: 20_000 });
+    await expect(page.getByRole('heading', { name: 'Reports & Exports' })).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole('link', { name: 'Audit Logs', exact: true }).first().click();
+    await expect(page).toHaveURL(/\/admin\/audit-logs/, { timeout: 20_000 });
     await expect(page.getByText('Append-Only Audit Trail')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText('USER_LOGIN_SUCCEEDED').first()).toBeVisible();
+
+    await page.getByRole('link', { name: /Profile & Security/i }).first().click();
+    await expect(page).toHaveURL(/\/account/, { timeout: 20_000 });
+    await expect(page.getByRole('heading', { name: 'Profile & Security' })).toBeVisible({ timeout: 15_000 });
+
+    await page.getByRole('link', { name: 'Dashboard', exact: true }).first().click();
+    await expect(page).toHaveURL(/\/admin$/, { timeout: 20_000 });
+    await expect(page.getByRole('heading', { name: 'Operations Dashboard' })).toBeVisible({
+      timeout: 15_000,
+    });
 
     await signOut(page);
   });
@@ -132,7 +149,10 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
     await page.goto('/admin');
     await expect(page).toHaveURL(/\/employee/, { timeout: 15_000 });
 
-    await page.goto('/employee?tab=compensation');
+    await page.getByRole('link', { name: 'Attendance & Calendar', exact: true }).first().click();
+    await expect(page).toHaveURL(/\/employee\?tab=attendance/);
+    await page.getByRole('link', { name: 'Salary & Slips', exact: true }).first().click();
+    await expect(page).toHaveURL(/\/employee\?tab=compensation/);
     await expect(page.getByText('BAP-202611-BAP002')).toBeVisible({ timeout: 15_000 });
 
     await page.goto('/account');

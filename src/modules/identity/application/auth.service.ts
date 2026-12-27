@@ -723,8 +723,8 @@ export class AuthService {
       lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
     };
 
-    // Keep session lastSeenAt fresh when idle > 60s
-    if (now.getTime() - session.lastSeenAt.getTime() > 60_000) {
+    // Keep session lastSeenAt fresh when idle > 5m (avoids blocking rapid page-to-page navigation writes)
+    if (now.getTime() - session.lastSeenAt.getTime() > 300_000) {
       try {
         await this.identityRepo.touchSessionActivity(
           session.id,
@@ -1261,6 +1261,16 @@ export class AuthService {
   async listUsers(
     ctx: OrgContext,
     filter?: { readonly role?: OrgRole; readonly status?: 'ACTIVE' | 'SUSPENDED'; readonly search?: string; readonly lockedOnly?: boolean },
+    preloaded?: {
+      readonly users?: readonly User[];
+      readonly employees?: ReadonlyArray<{
+        readonly id: string;
+        readonly firstName: string;
+        readonly lastName: string;
+        readonly employeeCode: string;
+        readonly phone: string | null;
+      }>;
+    },
   ): Promise<readonly UserRoleSummaryDto[]> {
     authorizeAnyPermission(
       ctx,
@@ -1270,11 +1280,15 @@ export class AuthService {
 
     const isOwnerActor = hasPermission(ctx, 'users:manage');
     const now = this.clock.now();
-    const [users, employeesPage] = await Promise.all([
-      this.identityRepo.listUsers(),
-      this.employeeRepo.list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 }),
+    const [users, employeesList] = await Promise.all([
+      preloaded?.users ? Promise.resolve(preloaded.users) : this.identityRepo.listUsers(),
+      preloaded?.employees
+        ? Promise.resolve(preloaded.employees)
+        : this.employeeRepo
+            .list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 })
+            .then((res) => res.items),
     ]);
-    const empMap = new Map(employeesPage.items.map((e) => [e.id, e]));
+    const empMap = new Map(employeesList.map((e) => [e.id, e]));
     const searchQ = filter?.search?.trim().toLowerCase();
 
     return users
@@ -1860,6 +1874,7 @@ export class AuthService {
     ctx: OrgContext,
     filter: LoginAttemptFilter & { readonly action?: string },
     pagination: PaginationParams,
+    preloadedUserDirectory?: readonly { readonly id: string; readonly role: OrgRole }[],
   ): Promise<{
     readonly loginAttempts: PaginatedResult<LoginAttemptDto>;
     readonly securityEvents: readonly {
@@ -1882,7 +1897,9 @@ export class AuthService {
 
     const isOwnerActor = hasPermission(ctx, 'users:manage');
     const [allUsers, attemptsPage, logsPage] = await Promise.all([
-      this.identityRepo.listUsers(),
+      preloadedUserDirectory
+        ? Promise.resolve(preloadedUserDirectory)
+        : this.identityRepo.listUserDirectory(),
       this.identityRepo.listLoginAttempts(filter, pagination),
       // Admins view AUTH/SECURITY/USERS audit events for non-Owner accounts cleanly
       this.listFilteredSecurityEvents(ctx, filter, isOwnerActor),
@@ -2434,6 +2451,7 @@ export class AuthService {
         toDate: filter.toDate ? asLocalDate(filter.toDate) : undefined,
       },
       { page: 1, pageSize: 50 },
+      { skipActorNames: true },
     );
 
     const authModules = new Set(['AUTH', 'USERS', 'SECURITY']);

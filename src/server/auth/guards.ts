@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { cache } from 'react';
 import { cookies, headers } from 'next/headers';
 import type { ActorSessionDto } from '@shared/contracts';
 import {
@@ -83,13 +84,45 @@ async function resolveSessionTokenAndIp(
   return { rawToken, ipAddress, requestId };
 }
 
+const resolveSessionFromCookiesCached = cache(
+  async (): Promise<AuthenticatedPrincipal | null> => {
+    const config = getRuntimeConfig();
+    const [cookieStore, headerList] = await Promise.all([cookies(), headers()]);
+    const rawToken = cookieStore.get(config.sessionCookieName)?.value;
+    if (!rawToken) return null;
+
+    const requestId = headerList.get('x-request-id') ?? randomUUID();
+    const ipAddress = extractRequestIp(undefined, headerList);
+    const container = getAppContainer();
+    const resolved = await container.services.auth.resolveSessionContext(
+      rawToken,
+      requestId,
+      ipAddress,
+    );
+    if (!resolved) return null;
+
+    return {
+      actor: resolved.actor,
+      context: resolved.context,
+      ctx: resolved.context,
+      userId: resolved.actor.userId,
+      sessionId: resolved.sessionId,
+      rawToken,
+    };
+  },
+);
+
 export async function getOptionalAuthenticatedUser(
   options?: AuthGuardOptions,
 ): Promise<AuthenticatedPrincipal | null> {
+  if (!options) {
+    return resolveSessionFromCookiesCached();
+  }
+
   const { rawToken, ipAddress, requestId } = await resolveSessionTokenAndIp(options);
   if (!rawToken) return null;
 
-  const container = options?.container ?? getAppContainer();
+  const container = options.container ?? getAppContainer();
   const resolved = await container.services.auth.resolveSessionContext(
     rawToken,
     requestId,

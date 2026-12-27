@@ -1,3 +1,4 @@
+import type { OrgRole } from '@shared/kernel';
 import type { PaginatedResult, PaginationParams, TransactionScope } from '@shared/persistence';
 import type {
   InviteToken,
@@ -17,8 +18,16 @@ export interface LoginAttemptFilter {
   readonly toDate?: string;
 }
 
+export interface UserDirectoryEntry {
+  readonly id: string;
+  readonly fullName: string;
+  readonly email: string;
+  readonly role: OrgRole;
+}
+
 export interface IdentityRepository {
   listUsers(): Promise<readonly User[]>;
+  listUserDirectory(): Promise<readonly UserDirectoryEntry[]>;
   findUserById(userId: string): Promise<User | null>;
   findUserByEmail(email: string): Promise<User | null>;
   findUserByEmployeeId(employeeId: string): Promise<User | null>;
