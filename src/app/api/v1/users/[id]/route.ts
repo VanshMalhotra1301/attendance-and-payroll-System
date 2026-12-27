@@ -57,3 +57,26 @@ export async function PATCH(
     return errorResponse(error, requestId);
   }
 }
+
+export async function DELETE(
+  request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  const requestId = getRequestId(request);
+  try {
+    const { ctx } = await requireAnyPermission(
+      ['users:manage', 'users:employees:manage'],
+      { requestId, request },
+    );
+    const rateHeaders = enforceApiRateLimit(
+      request,
+      RATE_LIMIT_POLICIES.apiMutation,
+      ctx.actorUserId,
+    );
+    const { id } = await context.params;
+    const deleted = await getContainer().services.auth.deleteUserByAdmin(ctx, id);
+    return okResponse(deleted, requestId, 200, undefined, rateHeaders);
+  } catch (error) {
+    return errorResponse(error, requestId);
+  }
+}

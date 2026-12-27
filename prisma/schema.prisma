@@ -240,7 +240,6 @@ model User {
   loginAttempts       LoginAttempt[]
   mfaConfiguration    MfaConfiguration?
   mfaRecoveryCodes    MfaRecoveryCode[]
-  activityLogs        ActivityLog[]        @relation("ActivityActor")
   notifications       NotificationOutbox[] @relation("NotificationRecipient")
 
   @@index([role, status])
@@ -1008,6 +1007,8 @@ model AdvanceRepayment {
 model ActivityLog {
   id          String   @id @default(uuid()) @db.Uuid
   module      String   @default("ORGANISATION") @db.VarChar(40)
+  // Kept as an un-constrained historical UUID reference so permanent user deletion
+  // never triggers ON DELETE SET NULL updates on the append-only activity_logs table.
   actorUserId String?  @db.Uuid
   actorRole   String   @db.VarChar(40)
   action      String   @db.VarChar(100)
@@ -1018,8 +1019,6 @@ model ActivityLog {
   ipAddress   String?  @db.VarChar(64)
   requestId   String   @db.VarChar(64)
   occurredAt  DateTime @default(now()) @db.Timestamptz(6)
-
-  actor User? @relation("ActivityActor", fields: [actorUserId], references: [id], onDelete: SetNull)
 
   @@index([occurredAt(sort: Desc)])
   @@index([module, action, occurredAt(sort: Desc)])

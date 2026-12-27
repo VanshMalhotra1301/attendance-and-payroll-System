@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Trash2,
   UserCog,
   UserX,
 } from 'lucide-react';
@@ -123,6 +124,10 @@ export function UsersRolesPanel({
   // Account Details & Sessions Modal
   const [detailUser, setDetailUser] = useState<UserAccountDetailDto | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+
+  // Permanent Delete Confirmation Modal
+  const [deleteTarget, setDeleteTarget] = useState<UserRoleSummaryDto | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
 
   // Reset Password Modal
   const [resetTarget, setResetTarget] = useState<UserRoleSummaryDto | null>(null);
@@ -471,6 +476,47 @@ export function UsersRolesPanel({
     }
     setUsers((prev) => prev.map((u) => (u.id === json.data!.id ? json.data! : u)));
     toast({ title: `Account ${nextStatus}`, description: user.email, variant: 'success' });
+  }
+
+  async function handleDeleteUser() {
+    if (!deleteTarget) return;
+    setDeletingUser(true);
+    try {
+      const res = await fetch(`/api/v1/users/${deleteTarget.id}`, {
+        method: 'DELETE',
+      });
+      const json = (await res.json()) as {
+        data?: { deletedUserId: string; email: string };
+        error?: { message: string };
+      };
+      if (!res.ok || !json.data) {
+        toast({
+          title: 'Could not delete user',
+          description: json.error?.message ?? 'Unable to delete user account.',
+          variant: 'error',
+        });
+        return;
+      }
+      setUsers((prev) => prev.filter((u) => u.id !== deleteTarget.id));
+      if (detailUser?.id === deleteTarget.id) {
+        setDetailUser(null);
+      }
+      if (editing?.id === deleteTarget.id) {
+        setEditing(null);
+      }
+      if (resetTarget?.id === deleteTarget.id) {
+        setResetTarget(null);
+      }
+      toast({
+        title: 'User Permanently Deleted',
+        description: `${deleteTarget.fullName} (${deleteTarget.email}) has been removed.`,
+        variant: 'success',
+      });
+      setDeleteTarget(null);
+      void refreshActivity();
+    } finally {
+      setDeletingUser(false);
+    }
   }
 
   async function handleSaveAuthPolicy(e: FormEvent) {
@@ -823,6 +869,19 @@ export function UsersRolesPanel({
                               title={u.status === 'ACTIVE' ? 'Deactivate user' : 'Activate user'}
                             >
                               <UserX className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                          {u.id !== currentUserId && (isOwner || u.role !== 'OWNER') && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setDeleteTarget(u)}
+                              className="gap-1 border-destructive/30 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              title={`Permanently delete ${u.fullName}`}
+                              aria-label={`Delete user ${u.email}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
                             </Button>
                           )}
                         </div>
@@ -1282,6 +1341,73 @@ export function UsersRolesPanel({
                   </div>
                 )}
               </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Permanent Delete User Confirmation Dialog */}
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(o) => {
+          if (!o && !deletingUser) setDeleteTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-destructive">Permanently Delete User Account</DialogTitle>
+            <DialogDescription>
+              This permanently removes the login account and cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          {deleteTarget && (
+            <div className="space-y-3 text-xs">
+              <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3">
+                <p className="font-semibold text-foreground">{deleteTarget.fullName}</p>
+                <p className="font-mono text-[11px] text-muted-foreground">{deleteTarget.email}</p>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Role: <span className="font-medium text-foreground">{deleteTarget.role}</span> ·
+                  Status: <span className="font-medium text-foreground">{deleteTarget.status}</span>
+                </p>
+              </div>
+              <p className="text-muted-foreground">
+                Deleting this user immediately revokes and removes all active sessions, password
+                reset tokens, invite tokens, and MFA settings for this account.
+              </p>
+              {deleteTarget.employeeId ? (
+                <p className="text-muted-foreground">
+                  Historical employee records (
+                  <span className="font-medium text-foreground">
+                    {deleteTarget.employeeCode ?? deleteTarget.employeeName ?? 'linked profile'}
+                  </span>
+                  ), attendance logs, payroll entries, salary slips, and security audit history are
+                  preserved.
+                </p>
+              ) : (
+                <p className="text-muted-foreground">
+                  Historical security audit logs remain preserved.
+                </p>
+              )}
+              <DialogFooter className="pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={deletingUser}
+                  onClick={() => setDeleteTarget(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={deletingUser}
+                  onClick={() => void handleDeleteUser()}
+                  className="gap-1.5"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {deletingUser ? 'Deleting...' : 'Delete Permanently'}
+                </Button>
+              </DialogFooter>
             </div>
           )}
         </DialogContent>

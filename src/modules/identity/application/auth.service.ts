@@ -1780,6 +1780,82 @@ export class AuthService {
     return { revokedAll: !input.sessionId };
   }
 
+  async deleteUserByAdmin(
+    ctx: OrgContext,
+    userId: string,
+  ): Promise<{ readonly deletedUserId: string; readonly email: string }> {
+    authorizeAnyPermission(
+      ctx,
+      ['users:manage', 'users:employees:manage'],
+      'Only Owner or authorised Admin may permanently delete user accounts.',
+    );
+    if (ctx.role !== 'OWNER' && ctx.role !== 'ADMIN') {
+      throw new AppError(
+        'FORBIDDEN',
+        'Only Owner or Admin may permanently delete user accounts.',
+      );
+    }
+
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+      throw new AppError('NOT_FOUND', 'User account not found.');
+    }
+
+    const target = await this.identityRepo.findUserById(userId);
+    if (!target) {
+      throw new AppError('NOT_FOUND', 'User account not found.');
+    }
+
+    if (ctx.actorUserId === userId) {
+      throw new AppError(
+        'BUSINESS_RULE_VIOLATION',
+        'You cannot permanently delete your own active account.',
+      );
+    }
+
+    this.assertCanManageTargetUser(ctx, target);
+
+    if (target.role === 'OWNER' && target.status === 'ACTIVE') {
+      const activeOwners = await this.identityRepo.countActiveOwners();
+      if (activeOwners <= 1) {
+        throw new AppError(
+          'BUSINESS_RULE_VIOLATION',
+          'At least one active Organisation Owner account must remain.',
+        );
+      }
+    }
+
+    const now = this.clock.now();
+    await this.uow.runInOrgTransaction(ctx, async (tx) => {
+      await this.identityRepo.revokeUserSessions(userId, now, tx);
+      await this.identityRepo.deleteUser(userId, tx);
+      await this.audit.record(
+        ctx,
+        {
+          module: 'USERS',
+          action: 'USER_ACCOUNT_DELETED',
+          entityType: 'User',
+          entityId: userId,
+          beforeJson: {
+            fullName: target.fullName,
+            email: target.email,
+            role: target.role,
+            status: target.status,
+            employeeId: target.employeeId,
+          },
+          afterJson: {
+            deleted: true,
+          },
+        },
+        tx,
+      );
+    });
+
+    return {
+      deletedUserId: userId,
+      email: target.email,
+    };
+  }
+
   async listAuthActivity(
     ctx: OrgContext,
     filter: LoginAttemptFilter & { readonly action?: string },

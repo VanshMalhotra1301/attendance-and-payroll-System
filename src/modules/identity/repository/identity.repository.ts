@@ -24,6 +24,7 @@ export interface IdentityRepository {
   findUserByEmployeeId(employeeId: string): Promise<User | null>;
   countActiveOwners(): Promise<number>;
   saveUser(user: User, tx?: TransactionScope): Promise<void>;
+  deleteUser(userId: string, tx?: TransactionScope): Promise<void>;
 
   createSession(session: UserSession, tx?: TransactionScope): Promise<void>;
   findSessionById(sessionId: string): Promise<UserSession | null>;

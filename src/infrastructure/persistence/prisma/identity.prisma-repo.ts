@@ -1,13 +1,14 @@
-import type {
-  InviteToken as PrismaInviteToken,
-  LoginAttempt as PrismaLoginAttempt,
-  MfaConfiguration as PrismaMfaConfiguration,
-  MfaRecoveryCode as PrismaMfaRecoveryCode,
-  PasswordResetToken as PrismaPasswordResetToken,
+import {
   Prisma,
-  User as PrismaUser,
-  UserSession as PrismaUserSession,
+  type InviteToken as PrismaInviteToken,
+  type LoginAttempt as PrismaLoginAttempt,
+  type MfaConfiguration as PrismaMfaConfiguration,
+  type MfaRecoveryCode as PrismaMfaRecoveryCode,
+  type PasswordResetToken as PrismaPasswordResetToken,
+  type User as PrismaUser,
+  type UserSession as PrismaUserSession,
 } from '@prisma/client';
+import { AppError } from '@shared/kernel';
 import {
   buildPaginatedResult,
   type PaginatedResult,
@@ -545,5 +546,17 @@ export class PrismaIdentityRepository implements IdentityRepository {
       where: { id: codeId },
       data: { usedAt },
     });
+  }
+
+  async deleteUser(userId: string, tx?: TransactionScope): Promise<void> {
+    const db = this.uow.resolveExecutor(tx);
+    try {
+      await db.user.delete({ where: { id: userId } });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+        throw new AppError('NOT_FOUND', 'User account not found.');
+      }
+      mapPrismaConflictError(error, 'Unable to delete user due to related database constraints.');
+    }
   }
 }

@@ -228,4 +228,44 @@ export class InMemoryIdentityRepository implements IdentityRepository {
       this.store.mfaRecoveryCodes.set(codeId, { ...existing, usedAt });
     }
   }
+
+  async deleteUser(userId: string): Promise<void> {
+    this.store.users.delete(userId);
+    for (const [id, session] of this.store.userSessions.entries()) {
+      if (session.userId === userId) {
+        this.store.userSessions.delete(id);
+      }
+    }
+    for (const [id, invite] of this.store.inviteTokens.entries()) {
+      if (invite.userId === userId) {
+        this.store.inviteTokens.delete(id);
+      }
+    }
+    for (const [id, reset] of this.store.passwordResetTokens.entries()) {
+      if (reset.userId === userId) {
+        this.store.passwordResetTokens.delete(id);
+      }
+    }
+    for (const [id, mfa] of this.store.mfaConfigurations.entries()) {
+      if (mfa.userId === userId) {
+        this.store.mfaConfigurations.delete(id);
+      }
+    }
+    for (const [id, code] of this.store.mfaRecoveryCodes.entries()) {
+      if (code.userId === userId) {
+        this.store.mfaRecoveryCodes.delete(id);
+      }
+    }
+    for (let i = 0; i < this.store.loginAttempts.length; i++) {
+      const attempt = this.store.loginAttempts[i];
+      if (attempt && attempt.userId === userId) {
+        this.store.loginAttempts[i] = { ...attempt, userId: null };
+      }
+    }
+    for (const [id, notif] of this.store.notifications.entries()) {
+      if (notif.recipientUserId === userId) {
+        this.store.notifications.set(id, { ...notif, recipientUserId: null });
+      }
+    }
+  }
 }

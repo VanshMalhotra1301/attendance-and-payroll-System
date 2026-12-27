@@ -1,7 +1,5 @@
-import { randomBytes } from 'node:crypto';
 import { getRuntimeConfig } from '../src/infrastructure/config/runtime';
 import { getPrismaClient } from '../src/infrastructure/persistence/prisma/prisma-client';
-import { ScryptPasswordHasher } from '../src/infrastructure/security/password-hasher';
 
 const prisma = getPrismaClient();
 
@@ -15,7 +13,6 @@ async function inspectState() {
           fullName: true,
           role: true,
           status: true,
-          _count: { select: { activityLogs: true } },
         },
         orderBy: { createdAt: 'asc' },
       }),
@@ -96,8 +93,6 @@ async function main() {
     console.log(JSON.stringify({ dryRun: true, publicObjects, state: before }, null, 2));
     return;
   }
-
-  const hasher = new ScryptPasswordHasher();
 
   // 1. Delete all transactional & mock employee/attendance/payroll/session records
   await prisma.advanceRepayment.deleteMany({});
@@ -184,38 +179,20 @@ async function main() {
     },
   });
 
-  // Remove or lock all non-Owner mock/test accounts without violating append-only activity_logs trigger
+  // Remove all non-Owner mock/test accounts cleanly (activity_logs FK is detached to preserve audit rows)
   const nonOwners = await prisma.user.findMany({
     where: { id: { not: owner?.id ?? '' } },
     select: {
       id: true,
       email: true,
-      _count: { select: { activityLogs: true } },
     },
   });
 
   const deletedUsers: string[] = [];
-  const lockedAuditBoundUsers: string[] = [];
 
   for (const u of nonOwners) {
-    if (u._count.activityLogs === 0) {
-      await prisma.user.delete({ where: { id: u.id } });
-      deletedUsers.push(u.email);
-    } else {
-      // Locked & invalidated because append-only activity_logs FK protects historical records
-      await prisma.user.update({
-        where: { id: u.id },
-        data: {
-          status: 'SUSPENDED',
-          employeeId: null,
-          passwordHash: hasher.hash(randomBytes(32).toString('hex')),
-          lockedUntil: new Date('2099-01-01T00:00:00.000Z'),
-          mustChangePassword: false,
-          mfaEnabled: false,
-        },
-      });
-      lockedAuditBoundUsers.push(u.email);
-    }
+    await prisma.user.delete({ where: { id: u.id } });
+    deletedUsers.push(u.email);
   }
 
   const after = await inspectState();
@@ -224,7 +201,6 @@ async function main() {
       {
         cleaned: true,
         deletedUsers,
-        lockedAuditBoundUsers,
         after,
       },
       null,

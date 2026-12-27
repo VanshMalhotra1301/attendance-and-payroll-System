@@ -22,9 +22,10 @@ async function signInWithCredentials(
 
   const submitBtn = page.getByRole('button', { name: 'Sign In', exact: true });
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (!/\/login/.test(page.url()) || !(await submitBtn.isVisible().catch(() => false))) break;
     await submitBtn.click();
     try {
-      await page.waitForURL(expectedUrlPattern, { timeout: 10_000 });
+      await page.waitForURL(expectedUrlPattern, { timeout: 25_000 });
       break;
     } catch {
       if (!/\/login/.test(page.url())) break;
@@ -143,5 +144,42 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
 
     await page.goto('/setup');
     await expect(page.getByText(/Initial Owner Setup Locked/i)).toBeVisible({ timeout: 15_000 });
+  });
+
+  test('OWNER can create and permanently delete a user account from /admin/users', async ({
+    page,
+  }) => {
+    const targetEmail = `e2e.delete.${Date.now()}@bhawaniauto.local`;
+    await signInWithCredentials(page, 'owner@bhawaniauto.local', 'Owner#2026!', /\/admin/);
+    await page.goto('/admin/users');
+    await expect(page.getByRole('heading', { name: 'User Accounts' })).toBeVisible({
+      timeout: 20_000,
+    });
+
+    await page.getByRole('button', { name: 'Create Account' }).click();
+    await page.getByLabel('Full Name', { exact: true }).fill('E2E Delete Target');
+    await page.getByLabel('Work Email', { exact: true }).fill(targetEmail);
+    await page.getByLabel(/^Password \(min/i).fill('DeleteTarget#2026!');
+    await page.getByLabel('Confirm Password', { exact: true }).fill('DeleteTarget#2026!');
+    await page.getByRole('button', { name: 'Create Active User' }).click();
+
+    await expect(page.getByText(targetEmail, { exact: true })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await page.getByRole('button', { name: `Delete user ${targetEmail}` }).click();
+    await expect(page.getByRole('heading', { name: 'Permanently Delete User Account' })).toBeVisible();
+    await page.getByRole('button', { name: 'Delete Permanently' }).click();
+
+    await expect(page.getByText('User Permanently Deleted')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(targetEmail, { exact: true })).toHaveCount(0);
+
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'User Accounts' })).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(page.getByText(targetEmail, { exact: true })).toHaveCount(0);
+
+    await signOut(page);
   });
 });

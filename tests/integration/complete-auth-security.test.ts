@@ -13,8 +13,12 @@ import { POST as pwChangePost } from '@/app/api/v1/auth/password/change/route';
 import { GET as sessionsGet, DELETE as sessionsOtherDelete } from '@/app/api/v1/auth/sessions/route';
 import { GET as mfaGet, POST as mfaPost, DELETE as mfaDelete } from '@/app/api/v1/auth/mfa/route';
 import { GET as authActivityGet } from '@/app/api/v1/auth/activity/route';
-import { POST as usersPost } from '@/app/api/v1/users/route';
-import { GET as userDetailGet, PATCH as userPatch } from '@/app/api/v1/users/[id]/route';
+import { GET as usersGet, POST as usersPost } from '@/app/api/v1/users/route';
+import {
+  DELETE as userDelete,
+  GET as userDetailGet,
+  PATCH as userPatch,
+} from '@/app/api/v1/users/[id]/route';
 import { POST as userResetPwPost } from '@/app/api/v1/users/[id]/reset-password/route';
 import { POST as userUnlockPost } from '@/app/api/v1/users/[id]/unlock/route';
 import { POST as userRevokePost } from '@/app/api/v1/users/[id]/revoke-sessions/route';
@@ -570,5 +574,232 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const empCustomLogin = await apiLogin('custom.staff@bhawaniauto.local', 'CustomStaffPass#2026!');
     expect(empCustomLogin.status).toBe(200);
     expect(empCustomLogin.json.data?.actor?.mustChangePassword).toBe(false);
+  });
+
+  it('permanently deletes users only by OWNER and ADMIN while preserving employee and audit history', async () => {
+    const owner = await apiLogin('owner@bhawaniauto.local', 'Owner#2026!', '10.90.0.1');
+    const admin = await apiLogin('admin@bhawaniauto.local', 'Admin#2026!', '10.90.0.2');
+    const employee = await apiLogin('rahul.sharma@bhawaniauto.local', 'Employee#2026!', '10.90.0.3');
+
+    // Create disposable ADMIN + unlinked EMPLOYEE + linked EMPLOYEE accounts
+    const createDispAdminRes = await usersPost(
+      new Request('http://localhost/api/v1/users', {
+        method: 'POST',
+        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          email: 'disp.admin@bhawaniauto.local',
+          fullName: 'Disposable Admin',
+          role: 'ADMIN',
+          generateTemporaryPassword: false,
+          password: 'DispAdminPass#2026!',
+          requirePasswordChange: false,
+        }),
+      }),
+    );
+    expect(createDispAdminRes.status).toBe(201);
+    const dispAdminJson = (await createDispAdminRes.json()) as { data: { user: { id: string } } };
+    const dispAdminId = dispAdminJson.data.user.id;
+
+    const createDispEmpRes = await usersPost(
+      new Request('http://localhost/api/v1/users', {
+        method: 'POST',
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          email: 'disp.emp@bhawaniauto.local',
+          fullName: 'Disposable Employee',
+          role: 'EMPLOYEE',
+          generateTemporaryPassword: false,
+          password: 'DispEmpPass#2026!',
+          requirePasswordChange: false,
+        }),
+      }),
+    );
+    expect(createDispEmpRes.status).toBe(201);
+    const dispEmpJson = (await createDispEmpRes.json()) as { data: { user: { id: string } } };
+    const dispEmpId = dispEmpJson.data.user.id;
+
+    // Sign in as disposable employee so active session & actor audit history exist
+    const dispEmpLogin = await apiLogin('disp.emp@bhawaniauto.local', 'DispEmpPass#2026!', '10.90.0.4');
+    expect(dispEmpLogin.status).toBe(200);
+
+    // Create employee profile + linked user account to ensure employee data survives user deletion
+    const linkedEmpRes = await employeesPost(
+      new Request('http://localhost/api/v1/employees', {
+        method: 'POST',
+        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          employeeCode: 'BAP-311',
+          firstName: 'Preserved',
+          lastName: 'Worker',
+          workEmail: 'preserved.worker@bhawaniauto.local',
+          branchId: DEMO_IDS.bhawani.branchHq,
+          employmentType: 'FULL_TIME',
+          joiningDate: '2026-12-26',
+          userRole: 'EMPLOYEE',
+          createUserAccount: true,
+          accountStatus: 'ACTIVE',
+          generateTemporaryPassword: false,
+          password: 'PreservedPass#2026!',
+          requirePasswordChange: false,
+          sendInvite: false,
+        }),
+      }),
+    );
+    expect(linkedEmpRes.status).toBe(201);
+    const linkedEmpJson = (await linkedEmpRes.json()) as {
+      data: { employee: { id: string }; linkedUserId?: string };
+    };
+    const linkedEmployeeId = linkedEmpJson.data.employee.id;
+    const linkedUserId = linkedEmpJson.data.linkedUserId!;
+
+    // EMPLOYEE is forbidden from deleting users
+    const empDeleteAttempt = await userDelete(
+      new Request(`http://localhost/api/v1/users/${dispEmpId}`, {
+        method: 'DELETE',
+        headers: { cookie: employee.cookie },
+      }),
+      { params: Promise.resolve({ id: dispEmpId }) },
+    );
+    expect(empDeleteAttempt.status).toBe(403);
+
+    // ADMIN cannot delete OWNER
+    const adminDeleteOwner = await userDelete(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}`, {
+        method: 'DELETE',
+        headers: { cookie: admin.cookie },
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
+    );
+    expect(adminDeleteOwner.status).toBe(403);
+
+    // Self-deletion blocked for ADMIN and OWNER
+    const adminSelfDelete = await userDelete(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.admin}`, {
+        method: 'DELETE',
+        headers: { cookie: admin.cookie },
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.admin }) },
+    );
+    expect(adminSelfDelete.status).toBe(422);
+
+    const ownerSelfDelete = await userDelete(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}`, {
+        method: 'DELETE',
+        headers: { cookie: owner.cookie },
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
+    );
+    expect(ownerSelfDelete.status).toBe(422);
+
+    // Non-existent / invalid user ID returns 404 cleanly
+    const notFoundDelete = await userDelete(
+      new Request('http://localhost/api/v1/users/invalid-uuid', {
+        method: 'DELETE',
+        headers: { cookie: owner.cookie },
+      }),
+      { params: Promise.resolve({ id: 'invalid-uuid' }) },
+    );
+    expect(notFoundDelete.status).toBe(404);
+
+    // ADMIN permanently deletes an EMPLOYEE user
+    const adminDeleteEmp = await userDelete(
+      new Request(`http://localhost/api/v1/users/${dispEmpId}`, {
+        method: 'DELETE',
+        headers: { cookie: admin.cookie },
+      }),
+      { params: Promise.resolve({ id: dispEmpId }) },
+    );
+    expect(adminDeleteEmp.status).toBe(200);
+    const adminDeleteJson = (await adminDeleteEmp.json()) as {
+      data: { deletedUserId: string; email: string };
+    };
+    expect(adminDeleteJson.data).toEqual({
+      deletedUserId: dispEmpId,
+      email: 'disp.emp@bhawaniauto.local',
+    });
+
+    // Deleted user's active session is immediately rejected and login fails
+    const deletedSessionMe = await meGet(
+      new Request('http://localhost/api/v1/auth/me', {
+        headers: { cookie: dispEmpLogin.cookie },
+      }),
+    );
+    expect(deletedSessionMe.status).toBe(401);
+
+    const deletedRelogin = await apiLogin('disp.emp@bhawaniauto.local', 'DispEmpPass#2026!', '10.90.0.4');
+    expect(deletedRelogin.status).toBe(401);
+
+    const detailAfterDelete = await userDetailGet(
+      new Request(`http://localhost/api/v1/users/${dispEmpId}`, {
+        headers: { cookie: owner.cookie },
+      }),
+      { params: Promise.resolve({ id: dispEmpId }) },
+    );
+    expect(detailAfterDelete.status).toBe(404);
+
+    // OWNER permanently deletes disposable ADMIN and employee-linked USER
+    const ownerDeleteAdmin = await userDelete(
+      new Request(`http://localhost/api/v1/users/${dispAdminId}`, {
+        method: 'DELETE',
+        headers: { cookie: owner.cookie },
+      }),
+      { params: Promise.resolve({ id: dispAdminId }) },
+    );
+    expect(ownerDeleteAdmin.status).toBe(200);
+
+    const ownerDeleteLinked = await userDelete(
+      new Request(`http://localhost/api/v1/users/${linkedUserId}`, {
+        method: 'DELETE',
+        headers: { cookie: owner.cookie },
+      }),
+      { params: Promise.resolve({ id: linkedUserId }) },
+    );
+    expect(ownerDeleteLinked.status).toBe(200);
+
+    // Users list no longer contains any of the deleted accounts
+    const usersListRes = await usersGet(
+      new Request('http://localhost/api/v1/users', { headers: { cookie: owner.cookie } }),
+    );
+    expect(usersListRes.status).toBe(200);
+    const usersListJson = (await usersListRes.json()) as { data: Array<{ id: string }> };
+    const listedIds = new Set(usersListJson.data.map((u) => u.id));
+    expect(listedIds.has(dispEmpId)).toBe(false);
+    expect(listedIds.has(dispAdminId)).toBe(false);
+    expect(listedIds.has(linkedUserId)).toBe(false);
+
+    // Historical employee record BAP-311 remains preserved
+    const empsAfterRes = await employeesGet(
+      new Request('http://localhost/api/v1/employees?search=BAP-311', {
+        headers: { cookie: owner.cookie },
+      }),
+    );
+    expect(empsAfterRes.status).toBe(200);
+    const empsAfterJson = (await empsAfterRes.json()) as {
+      data: Array<{ id: string; employeeCode: string }>;
+    };
+    expect(empsAfterJson.data.some((e) => e.id === linkedEmployeeId && e.employeeCode === 'BAP-311')).toBe(true);
+
+    // Append-only audit logs retain deleted actor's historical events AND log USER_ACCOUNT_DELETED
+    const activityRes = await authActivityGet(
+      new Request('http://localhost/api/v1/auth/activity', {
+        headers: { cookie: owner.cookie },
+      }),
+    );
+    expect(activityRes.status).toBe(200);
+    const activityJson = (await activityRes.json()) as {
+      data: {
+        securityEvents: Array<{ action: string; actorUserId: string | null; entityId: string | null }>;
+      };
+    };
+    expect(
+      activityJson.data.securityEvents.some(
+        (e) => e.action === 'USER_LOGIN_SUCCEEDED' && e.actorUserId === dispEmpId,
+      ),
+    ).toBe(true);
+    expect(
+      activityJson.data.securityEvents.some(
+        (e) => e.action === 'USER_ACCOUNT_DELETED' && e.entityId === dispEmpId,
+      ),
+    ).toBe(true);
   });
 });
