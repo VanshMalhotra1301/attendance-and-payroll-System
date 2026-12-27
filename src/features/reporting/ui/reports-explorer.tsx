@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   ArrowLeft,
@@ -12,17 +13,7 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import type { EmployeeDto, ReportTableResultDto, ReportType } from '@shared/contracts';
+import type { EmployeeDto, ReportColumnDto, ReportRowDto, ReportTableResultDto, ReportType } from '@shared/contracts';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
@@ -34,6 +25,43 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { TableSkeleton } from '@components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@components/ui/table';
 
+const DynamicReportChartCard = dynamic(
+  () => import('./report-chart').then((m) => m.ReportChartCard),
+  { ssr: false, loading: () => <TableSkeleton rows={2} cols={4} /> },
+);
+
+const MemoReportRow = memo(function MemoReportRow({
+  row,
+  columns,
+}: {
+  row: ReportRowDto;
+  columns: readonly ReportColumnDto[];
+}) {
+  return (
+    <TableRow>
+      {columns.map((col) => {
+        const raw = row.cells[col.key];
+        const formatted =
+          typeof raw === 'boolean'
+            ? raw
+              ? 'Yes'
+              : 'No'
+            : raw === null || raw === undefined
+              ? '—'
+              : String(raw);
+        return (
+          <TableCell
+            key={col.key}
+            className={`text-xs ${col.align === 'right' ? 'text-right tabular-nums' : ''}`}
+          >
+            {formatted}
+          </TableCell>
+        );
+      })}
+    </TableRow>
+  );
+});
+
 export const REPORT_CATALOG: ReadonlyArray<{
   readonly type: ReportType;
   readonly slug: string;
@@ -44,9 +72,7 @@ export const REPORT_CATALOG: ReadonlyArray<{
   { type: 'EMPLOYEE_ATTENDANCE', slug: 'employee-attendance', shortLabel: 'Employee Attendance', group: 'employee' },
   { type: 'EMPLOYEE_DIRECTORY', slug: 'employee-directory', shortLabel: 'Employee Directory Export', group: 'employee' },
   { type: 'LEAVE_SUMMARY', slug: 'leave-summary', shortLabel: 'Leave Summary', group: 'employee' },
-  { type: 'LATE_ARRIVALS', slug: 'late-arrivals', shortLabel: 'Late Arrivals', group: 'employee' },
-  { type: 'OVERTIME', slug: 'overtime', shortLabel: 'Overtime', group: 'employee' },
-  { type: 'MONTHLY_PAYROLL', slug: 'monthly-payroll', shortLabel: 'Monthly Payroll', group: 'payroll' },
+  { type: 'MONTHLY_PAYROLL', slug: 'monthly-payroll', shortLabel: 'Monthly Payroll (Fixed 30d)', group: 'payroll' },
   { type: 'SALARY_PAYMENTS', slug: 'salary-payments', shortLabel: 'Salary Payments', group: 'payroll' },
   { type: 'ADVANCES', slug: 'advances', shortLabel: 'Advances', group: 'payroll' },
   { type: 'SALARY_HISTORY', slug: 'salary-history', shortLabel: 'Salary History', group: 'payroll' },
@@ -82,6 +108,7 @@ export function ReportsExplorer({
   const [month, setMonth] = useState(initialReport.appliedFilters.month ? String(initialReport.appliedFilters.month) : 'ALL');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const searchMountedRef = useRef(false);
 
   const buildQueryParams = useCallback(
     (overrides?: { page?: number; pageSize?: number }) => {
@@ -124,10 +151,23 @@ export function ReportsExplorer({
     [buildQueryParams],
   );
 
-  function selectReportType(nextType: ReportType) {
+  const selectReportType = (nextType: ReportType) => {
     setActiveType(nextType);
     void fetchReport(nextType, { page: 1 });
-  }
+  };
+
+  // Debounce search text queries to prevent redundant API traffic while typing.
+  useEffect(() => {
+    if (!searchMountedRef.current) {
+      searchMountedRef.current = true;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchReport(activeType, { page: 1 });
+    }, 300);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
 
   function exportHref(format: 'csv' | 'xlsx' | 'pdf'): string {
     const qs = buildQueryParams({ page: 1, pageSize: 100 });
@@ -292,34 +332,14 @@ export function ReportsExplorer({
         </CardHeader>
       </Card>
 
-      {/* Recharts Report Visualization */}
+      {/* Lazy-Loaded Report Visualization */}
       {report.chartSeries.length > 0 && (
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm">{report.chartTitle}</CardTitle>
-          </CardHeader>
-          <CardContent className="h-60">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={report.chartSeries} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.25} />
-                <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: 'var(--card, #ffffff)',
-                    borderColor: 'var(--border, #e2e8f0)',
-                    fontSize: '12px',
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: '11px' }} />
-                <Bar dataKey="primary" name={report.chartPrimaryLabel} fill="#2563eb" radius={[3, 3, 0, 0]} />
-                {report.chartSecondaryLabel && (
-                  <Bar dataKey="secondary" name={report.chartSecondaryLabel} fill="#10b981" radius={[3, 3, 0, 0]} />
-                )}
-              </BarChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
+        <DynamicReportChartCard
+          title={report.chartTitle}
+          primaryLabel={report.chartPrimaryLabel}
+          secondaryLabel={report.chartSecondaryLabel}
+          series={report.chartSeries}
+        />
       )}
 
       {/* Paginated Report Data Table */}
@@ -352,29 +372,7 @@ export function ReportsExplorer({
                   </TableHeader>
                   <TableBody>
                     {report.rows.map((row) => (
-                      <TableRow key={row.id}>
-                        {report.columns.map((col) => {
-                          const raw = row.cells[col.key];
-                          const formatted =
-                            typeof raw === 'boolean'
-                              ? raw
-                                ? 'Yes'
-                                : 'No'
-                              : raw === null || raw === undefined
-                                ? '—'
-                                : String(raw);
-                          return (
-                            <TableCell
-                              key={col.key}
-                              className={`text-xs ${
-                                col.align === 'right' ? 'text-right tabular-nums' : ''
-                              }`}
-                            >
-                              {formatted}
-                            </TableCell>
-                          );
-                        })}
-                      </TableRow>
+                      <MemoReportRow key={row.id} row={row} columns={report.columns} />
                     ))}
                   </TableBody>
                 </Table>

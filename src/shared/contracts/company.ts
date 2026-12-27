@@ -70,23 +70,6 @@ export const CreateDesignationSchema = z.object({
   code: z.string().trim().min(2).max(40).transform((v) => v.toUpperCase()),
 });
 
-export const CreateWorkShiftSchema = z.object({
-  name: z.string().trim().min(2).max(120),
-  code: z.string().trim().min(2).max(40).transform((v) => v.toUpperCase()),
-  startTimeMinutes: z.number().int().min(0).max(1439),
-  endTimeMinutes: z.number().int().min(0).max(1439),
-  isOvernight: z.boolean().default(false),
-  breakMinutes: z.number().int().min(0).max(360).default(60),
-  graceLateMinutes: z.number().int().min(0).max(180).default(15),
-  halfDayThresholdMinutes: z.number().int().min(30).max(720).default(240),
-  fullDayThresholdMinutes: z.number().int().min(60).max(1080).default(450),
-  overtimeEligible: z.boolean().default(false),
-  overtimeThresholdMinutes: z.number().int().min(120).max(1200).default(540),
-  weeklyOffDays: z.array(z.number().int().min(0).max(6)).default([0]),
-  isDefault: z.boolean().default(false),
-});
-export type CreateWorkShiftRequest = z.infer<typeof CreateWorkShiftSchema>;
-
 export const CreateHolidayCalendarSchema = z.object({
   year: z.number().int().min(2020).max(2100),
   name: z.string().trim().min(2).max(140),
@@ -101,11 +84,6 @@ export const CreateHolidaySchema = z.object({
   isOptional: z.boolean().default(false),
 });
 export type CreateHolidayRequest = z.infer<typeof CreateHolidaySchema>;
-
-export const UpdateShiftWeeklyOffSchema = z.object({
-  weeklyOffDays: z.array(z.number().int().min(0).max(6)).max(6),
-});
-export type UpdateShiftWeeklyOffRequest = z.infer<typeof UpdateShiftWeeklyOffSchema>;
 
 export interface OrganisationSettingsDto {
   id: string;
@@ -147,24 +125,6 @@ export interface BranchDto {
   timezone: string | null;
   address: string | null;
   isHeadquarters: boolean;
-  isActive: boolean;
-}
-
-export interface WorkShiftDto {
-  id: string;
-  name: string;
-  code: string;
-  startTimeMinutes: number;
-  endTimeMinutes: number;
-  isOvernight: boolean;
-  breakMinutes: number;
-  graceLateMinutes: number;
-  halfDayThresholdMinutes: number;
-  fullDayThresholdMinutes: number;
-  overtimeEligible: boolean;
-  overtimeThresholdMinutes: number;
-  weeklyOffDays: number[];
-  isDefault: boolean;
   isActive: boolean;
 }
 

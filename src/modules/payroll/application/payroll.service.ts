@@ -97,14 +97,12 @@ export class PayrollService {
       paydayOffsetDays: input.paydayOffsetDays,
       prorationBasis: input.prorationBasis,
       roundingMode: input.roundingMode,
-      overtimeMultiplierBps: input.overtimeMultiplierBps,
-      lateGracePenaltyEnabled: input.lateGracePenaltyEnabled,
-      lateCountPerHalfDay: input.lateCountPerHalfDay,
+      countHolidaysAsPayable: input.countHolidaysAsPayable,
+      countPaidLeaveAsPayable: input.countPaidLeaveAsPayable,
+      countWeeklyOffsAsPayable: input.countWeeklyOffsAsPayable,
       autoDeductApprovedAdvances: input.autoDeductApprovedAdvances,
       statutoryConfigJson: {
-        customDivisorDays: input.customDivisorDays ?? null,
         unmarkedDaysAsPresent: input.unmarkedDaysAsPresent,
-        dailyWorkHours: input.dailyWorkHours,
       },
       isDefault: input.isDefault,
       isActive: true,
@@ -132,12 +130,13 @@ export class PayrollService {
           action: 'PAYROLL_POLICY_CREATED',
           entityType: 'PayrollPolicy',
           entityId: policy.id,
-          afterJson: {
-            name: policy.name,
-            prorationBasis: policy.prorationBasis,
-            customDivisorDays: input.customDivisorDays ?? null,
-            overtimeMultiplierBps: policy.overtimeMultiplierBps,
-          },
+        afterJson: {
+          name: policy.name,
+          prorationBasis: policy.prorationBasis,
+          countHolidaysAsPayable: policy.countHolidaysAsPayable,
+          countPaidLeaveAsPayable: policy.countPaidLeaveAsPayable,
+          countWeeklyOffsAsPayable: policy.countWeeklyOffsAsPayable,
+        },
         },
         tx,
       );
@@ -167,23 +166,17 @@ export class PayrollService {
       paydayOffsetDays: input.paydayOffsetDays ?? existing.paydayOffsetDays,
       prorationBasis: input.prorationBasis ?? existing.prorationBasis,
       roundingMode: input.roundingMode ?? existing.roundingMode,
-      overtimeMultiplierBps: input.overtimeMultiplierBps ?? existing.overtimeMultiplierBps,
-      lateGracePenaltyEnabled: input.lateGracePenaltyEnabled ?? existing.lateGracePenaltyEnabled,
-      lateCountPerHalfDay: input.lateCountPerHalfDay ?? existing.lateCountPerHalfDay,
+      countHolidaysAsPayable: input.countHolidaysAsPayable ?? existing.countHolidaysAsPayable,
+      countPaidLeaveAsPayable: input.countPaidLeaveAsPayable ?? existing.countPaidLeaveAsPayable,
+      countWeeklyOffsAsPayable: input.countWeeklyOffsAsPayable ?? existing.countWeeklyOffsAsPayable,
       autoDeductApprovedAdvances:
         input.autoDeductApprovedAdvances ?? existing.autoDeductApprovedAdvances,
       statutoryConfigJson: {
         ...existing.statutoryConfigJson,
-        customDivisorDays:
-          input.customDivisorDays !== undefined
-            ? input.customDivisorDays
-            : prevOpts.customDivisorDays,
         unmarkedDaysAsPresent:
           input.unmarkedDaysAsPresent !== undefined
             ? input.unmarkedDaysAsPresent
             : prevOpts.unmarkedDaysAsPresent,
-        dailyWorkHours:
-          input.dailyWorkHours !== undefined ? input.dailyWorkHours : prevOpts.dailyWorkHours,
       },
       isDefault: input.isDefault ?? existing.isDefault,
       version: existing.version + 1,
@@ -211,7 +204,9 @@ export class PayrollService {
           entityId: updated.id,
           afterJson: {
             prorationBasis: updated.prorationBasis,
-            overtimeMultiplierBps: updated.overtimeMultiplierBps,
+            countHolidaysAsPayable: updated.countHolidaysAsPayable,
+            countPaidLeaveAsPayable: updated.countPaidLeaveAsPayable,
+            countWeeklyOffsAsPayable: updated.countWeeklyOffsAsPayable,
             statutoryConfigJson: updated.statutoryConfigJson,
           },
         },
@@ -464,18 +459,18 @@ export class PayrollService {
     }
 
     const [
+      settings,
       allEmployeesPage,
       components,
       holidays,
-      shifts,
       leaveTypes,
       existingEntries,
       advancesPage,
     ] = await Promise.all([
+      this.companyRepo.getOrganisationSettings(),
       this.employeeRepo.list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 }),
       this.payrollRepo.listSalaryComponents(ctx),
       this.companyRepo.listHolidaysInRange(ctx, run.periodStart, run.periodEnd),
-      this.companyRepo.listWorkShifts(ctx),
       this.leaveRepo.listLeaveTypes(ctx),
       this.payrollRepo.listEntriesForRun(ctx, run.id),
       this.payrollRepo.listAdvances(ctx, {}, { page: 1, pageSize: 1000 }),
@@ -483,9 +478,8 @@ export class PayrollService {
 
     const periodDates = enumeratePeriodDates(run.periodStart, run.periodEnd);
     const holidayDates = new Set(holidays.filter((h) => !h.isOptional).map((h) => h.holidayDate));
+    const weeklyOffDays = settings?.weeklyOffDays ?? [0];
     const componentsById = new Map(components.map((c) => [c.id, c]));
-    const shiftsById = new Map(shifts.map((s) => [s.id, s]));
-    const defaultShift = shifts.find((s) => s.isDefault) ?? shifts[0];
     const leaveTypesById = new Map(leaveTypes.map((lt) => [lt.id, lt]));
 
     // Collect existing manual non-advance adjustments so preview recalculation keeps admin bonuses/deductions
@@ -573,6 +567,7 @@ export class PayrollService {
     }
 
     const paidLeaveIdsByEmp = new Map<string, Set<string>>();
+    const halfDayLeaveIdsByEmp = new Map<string, Set<string>>();
     for (const lr of allApprovedLeavesPage.items) {
       if (leaveTypesById.get(lr.leaveTypeId)?.isPaid) {
         let set = paidLeaveIdsByEmp.get(lr.employeeId);
@@ -581,6 +576,14 @@ export class PayrollService {
           paidLeaveIdsByEmp.set(lr.employeeId, set);
         }
         set.add(lr.id);
+      }
+      if (lr.halfDayPortion !== 'NONE') {
+        let hSet = halfDayLeaveIdsByEmp.get(lr.employeeId);
+        if (!hSet) {
+          hSet = new Set<string>();
+          halfDayLeaveIdsByEmp.set(lr.employeeId, hSet);
+        }
+        hSet.add(lr.id);
       }
     }
 
@@ -594,9 +597,7 @@ export class PayrollService {
       const pkg = packagesByEmp.get(emp.id) ?? null;
       const empAttRecords = attendanceByEmp.get(emp.id) ?? [];
       const paidLeaveRequestIds = paidLeaveIdsByEmp.get(emp.id) ?? new Set<string>();
-
-      const shift = shiftsById.get(emp.defaultShiftId) ?? defaultShift;
-      const weeklyOffDays = shift?.weeklyOffDays ?? [0];
+      const leaveHalfDayRequestIds = halfDayLeaveIdsByEmp.get(emp.id) ?? new Set<string>();
 
       const attendanceSummary = summarizeAttendanceForPayroll({
         periodDates,
@@ -604,6 +605,7 @@ export class PayrollService {
         terminationDate: emp.terminationDate,
         records: empAttRecords,
         paidLeaveRequestIds,
+        leaveHalfDayRequestIds,
         weeklyOffDays,
         holidayDates,
         policy,
@@ -638,14 +640,24 @@ export class PayrollService {
         payrollRunId: run.id,
         employeeId: emp.id,
         salaryPackageId: calc.salaryPackageId,
+        monthlySalaryMinor: calc.monthlySalaryMinor,
+        dailySalaryMinor: calc.dailySalaryMinor,
         periodDaysHalf: calc.periodDaysHalf,
+        presentDays: calc.presentDays,
+        halfDays: calc.halfDays,
+        absentDays: calc.absentDays,
+        paidLeaveDaysHalf: calc.paidLeaveDaysHalf,
+        unpaidLeaveDaysHalf: calc.unpaidLeaveDaysHalf,
+        holidayDays: calc.holidayDays,
         payableDaysHalf: calc.payableDaysHalf,
         lopDaysHalf: calc.lopDaysHalf,
-        overtimeMinutes: calc.overtimeMinutes,
+        attendanceSalaryMinor: calc.attendanceSalaryMinor,
+        bonusMinor: calc.bonusMinor,
         grossEarningsMinor: calc.grossEarningsMinor,
         totalDeductionsMinor: calc.totalDeductionsMinor,
         employerContribMinor: calc.employerContribMinor,
         advanceDeductedMinor: calc.advanceDeductedMinor,
+        otherDeductionsMinor: calc.otherDeductionsMinor,
         netPayMinor: calc.netPayMinor,
         warningsJson: calc.warnings.length > 0 ? calc.warnings : null,
         lineItems: calc.lineItems,
@@ -731,6 +743,12 @@ export class PayrollService {
     };
 
     const nextLines = [...entry.lineItems, newItem];
+    const bonusMinor = nextLines
+      .filter((l) => l.category === 'EARNING' && l.isAdjustment)
+      .reduce((s, l) => s + l.amountMinor, 0n);
+    const otherDeductionsMinor = nextLines
+      .filter((l) => l.category === 'DEDUCTION' && l.code !== 'ADV_REC')
+      .reduce((s, l) => s + l.amountMinor, 0n);
     const grossEarningsMinor = nextLines
       .filter((l) => l.category === 'EARNING')
       .reduce((s, l) => s + l.amountMinor, 0n);
@@ -748,6 +766,8 @@ export class PayrollService {
 
     const updatedEntry: PayrollEntry = {
       ...entry,
+      bonusMinor,
+      otherDeductionsMinor,
       grossEarningsMinor,
       totalDeductionsMinor,
       netPayMinor,
@@ -828,7 +848,6 @@ export class PayrollService {
         entries,
         employeesPage,
         holidays,
-        shifts,
         leaveTypes,
       ] = await Promise.all([
         this.companyRepo.getOrganisationSettings(),
@@ -841,7 +860,6 @@ export class PayrollService {
         this.payrollRepo.listEntriesForRun(ctx, run.id),
         this.employeeRepo.list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 }),
         this.companyRepo.listHolidaysInRange(ctx, run.periodStart, run.periodEnd),
-        this.companyRepo.listWorkShifts(ctx),
         this.leaveRepo.listLeaveTypes(ctx),
       ]);
 
@@ -864,11 +882,9 @@ export class PayrollService {
       const deptMap = new Map(structure.departments.map((d) => [d.id, d.name]));
       const desigMap = new Map(structure.designations.map((d) => [d.id, d.title]));
       const holidayDates = new Set(holidays.filter((h) => !h.isOptional).map((h) => h.holidayDate));
-      const shiftsById = new Map(shifts.map((s) => [s.id, s]));
-      const defaultShift = shifts.find((s) => s.isDefault) ?? shifts[0];
+      const weeklyOffDays = settings.weeklyOffDays ?? [0];
       const leaveTypesById = new Map(leaveTypes.map((lt) => [lt.id, lt]));
       const periodDates = enumeratePeriodDates(run.periodStart, run.periodEnd);
-      const policyOpts = extractPolicyConfig(policy);
       const mm = String(run.month).padStart(2, '0');
       const prefix = settings?.payslipPrefix ?? 'PS';
 
@@ -896,6 +912,7 @@ export class PayrollService {
       }
 
       const paidLeaveIdsByEmp = new Map<string, Set<string>>();
+      const halfDayLeaveIdsByEmp = new Map<string, Set<string>>();
       for (const lr of approvedLeavesPage.items) {
         if (leaveTypesById.get(lr.leaveTypeId)?.isPaid) {
           let set = paidLeaveIdsByEmp.get(lr.employeeId);
@@ -904,6 +921,14 @@ export class PayrollService {
             paidLeaveIdsByEmp.set(lr.employeeId, set);
           }
           set.add(lr.id);
+        }
+        if (lr.halfDayPortion !== 'NONE') {
+          let hSet = halfDayLeaveIdsByEmp.get(lr.employeeId);
+          if (!hSet) {
+            hSet = new Set<string>();
+            halfDayLeaveIdsByEmp.set(lr.employeeId, hSet);
+          }
+          hSet.add(lr.id);
         }
       }
 
@@ -991,14 +1016,15 @@ export class PayrollService {
           if (!emp) continue;
 
           const paidLeaveRequestIds = paidLeaveIdsByEmp.get(emp.id) ?? new Set<string>();
-          const shift = shiftsById.get(emp.defaultShiftId) ?? defaultShift;
+          const leaveHalfDayRequestIds = halfDayLeaveIdsByEmp.get(emp.id) ?? new Set<string>();
           const attSummary = summarizeAttendanceForPayroll({
             periodDates,
             joiningDate: emp.joiningDate,
             terminationDate: emp.terminationDate,
             records: attendanceByEmp.get(emp.id) ?? [],
             paidLeaveRequestIds,
-            weeklyOffDays: shift?.weeklyOffDays ?? [0],
+            leaveHalfDayRequestIds,
+            weeklyOffDays,
             holidayDates,
             policy,
           });
@@ -1038,23 +1064,25 @@ export class PayrollService {
               periodEnd: run.periodEnd,
               policyId: policy.id,
               policyName: policy.name,
-              prorationBasis: policy.prorationBasis,
-              divisorDays: entry.periodDaysHalf / 2,
-              overtimeMultiplierBps: policy.overtimeMultiplierBps,
-              dailyWorkHours: policyOpts.dailyWorkHours,
+              prorationBasis: 'FIXED_30_DAYS',
+              divisorDays: 30,
+              monthlySalaryMinor: Number(entry.monthlySalaryMinor),
+              dailySalaryMinor: Number(entry.dailySalaryMinor),
+              attendanceSalaryMinor: Number(entry.attendanceSalaryMinor),
+              bonusMinor: Number(entry.bonusMinor),
+              advanceDeductedMinor: Number(entry.advanceDeductedMinor),
+              otherDeductionsMinor: Number(entry.otherDeductionsMinor),
               salaryPackageId: entry.salaryPackageId,
               periodDaysHalf: entry.periodDaysHalf,
               payableDaysHalf: entry.payableDaysHalf,
               lopDaysHalf: entry.lopDaysHalf,
-              overtimeMinutes: entry.overtimeMinutes,
               attendanceBreakdown: {
                 presentDays: attSummary.presentDays,
-                lateDays: attSummary.lateDays,
-                halfDayUnpaidCount: attSummary.halfDayUnpaidCount,
-                paidLeaveDays: attSummary.paidLeaveDays,
-                unpaidLeaveDays: attSummary.unpaidLeaveDays,
+                halfDays: attSummary.halfDays,
                 absentDays: attSummary.absentDays,
-                holidaysCount: attSummary.holidaysCount,
+                paidLeaveDays: attSummary.paidLeaveDaysHalf / 2,
+                unpaidLeaveDays: attSummary.unpaidLeaveDaysHalf / 2,
+                holidayDays: attSummary.holidayDays,
                 weeklyOffsCount: attSummary.weeklyOffsCount,
               },
               lineItems: entry.lineItems.map((li) => ({
@@ -1069,7 +1097,6 @@ export class PayrollService {
               grossEarningsMinor: Number(entry.grossEarningsMinor),
               totalDeductionsMinor: Number(entry.totalDeductionsMinor),
               employerContribMinor: Number(entry.employerContribMinor),
-              advanceDeductedMinor: Number(entry.advanceDeductedMinor),
               netPayMinor: Number(entry.netPayMinor),
             },
             issuedAt: now,
@@ -1592,13 +1619,11 @@ export class PayrollService {
       paydayOffsetDays: p.paydayOffsetDays,
       prorationBasis: p.prorationBasis,
       roundingMode: p.roundingMode,
-      overtimeMultiplierBps: p.overtimeMultiplierBps,
-      lateGracePenaltyEnabled: p.lateGracePenaltyEnabled,
-      lateCountPerHalfDay: p.lateCountPerHalfDay,
+      countHolidaysAsPayable: p.countHolidaysAsPayable,
+      countPaidLeaveAsPayable: p.countPaidLeaveAsPayable,
+      countWeeklyOffsAsPayable: p.countWeeklyOffsAsPayable,
       autoDeductApprovedAdvances: p.autoDeductApprovedAdvances,
-      customDivisorDays: opts.customDivisorDays,
       unmarkedDaysAsPresent: opts.unmarkedDaysAsPresent,
-      dailyWorkHours: opts.dailyWorkHours,
       isDefault: p.isDefault,
       isActive: p.isActive,
       effectiveFrom: p.effectiveFrom,
@@ -1652,14 +1677,24 @@ export class PayrollService {
       employeeCode: employee?.employeeCode,
       employeeName: employee ? `${employee.firstName} ${employee.lastName}`.trim() : undefined,
       salaryPackageId: e.salaryPackageId,
+      monthlySalaryMinor: Number(e.monthlySalaryMinor),
+      dailySalaryMinor: Number(e.dailySalaryMinor),
       periodDaysHalf: e.periodDaysHalf,
+      presentDays: e.presentDays,
+      halfDays: e.halfDays,
+      absentDays: e.absentDays,
+      paidLeaveDays: e.paidLeaveDaysHalf / 2,
+      unpaidLeaveDays: e.unpaidLeaveDaysHalf / 2,
+      holidayDays: e.holidayDays,
       payableDaysHalf: e.payableDaysHalf,
       lopDaysHalf: e.lopDaysHalf,
-      overtimeMinutes: e.overtimeMinutes,
+      attendanceSalaryMinor: Number(e.attendanceSalaryMinor),
+      bonusMinor: Number(e.bonusMinor),
       grossEarningsMinor: Number(e.grossEarningsMinor),
       totalDeductionsMinor: Number(e.totalDeductionsMinor),
       employerContribMinor: Number(e.employerContribMinor),
       advanceDeductedMinor: Number(e.advanceDeductedMinor),
+      otherDeductionsMinor: Number(e.otherDeductionsMinor),
       netPayMinor: Number(e.netPayMinor),
       paidAmountMinor: Number(paidAmountMinor),
       remainingAmountMinor: Number(remaining),

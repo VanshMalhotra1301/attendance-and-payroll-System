@@ -77,7 +77,6 @@ export default async function EmployeePortalPage({
         initialAdvances={data.advances}
         bonuses={data.bonusItems}
         initialNotifications={data.notifications}
-        shifts={data.shifts}
       />
     </DashboardShell>
   );

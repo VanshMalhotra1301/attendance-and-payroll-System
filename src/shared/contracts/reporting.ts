@@ -9,8 +9,6 @@ export const ReportTypeSchema = z.enum([
   'SALARY_PAYMENTS',
   'ADVANCES',
   'LEAVE_SUMMARY',
-  'LATE_ARRIVALS',
-  'OVERTIME',
   'SALARY_HISTORY',
 ]);
 export type ReportType = z.infer<typeof ReportTypeSchema>;
@@ -41,11 +39,10 @@ export interface AttendanceTrendPointDto {
   date: string;
   label: string;
   present: number;
-  late: number;
   halfDay: number;
   absent: number;
-  onLeave: number;
-  overtimeMinutes: number;
+  leave: number;
+  holiday: number;
 }
 
 export interface PayrollTrendPointDto {
@@ -58,6 +55,37 @@ export interface PayrollTrendPointDto {
   netPayMajor: number;
   paidMajor: number;
   employeeCount: number;
+}
+
+export interface EmployeeAttendanceOverviewRowDto {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  departmentName: string;
+  presentDays: number;
+  halfDays: number;
+  absentDays: number;
+  leaveDays: number;
+  holidayDays: number;
+  payableDays: number;
+  attendancePct: number;
+}
+
+export interface EmployeePayableSummaryRowDto {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  monthlySalaryMinor: number;
+  dailySalaryMinor: number;
+  payableDays: number;
+  attendanceSalaryMinor: number;
+  bonusMinor: number;
+  advanceDeductedMinor: number;
+  otherDeductionsMinor: number;
+  netPayMinor: number;
+  paidMinor: number;
+  remainingMinor: number;
+  paymentStatus: string;
 }
 
 export interface AdminAnalyticsDto {
@@ -74,12 +102,14 @@ export interface AdminAnalyticsDto {
     invitedEmployees: number;
     suspendedEmployees: number;
     presentCount: number;
-    lateCount: number;
     halfDayCount: number;
     absentCount: number;
     onLeaveCount: number;
+    totalPresentDaysThisMonth: number;
     monthlyAttendancePct: number;
     monthlyPayrollExpenseMinor: number | null;
+    totalPayableSalaryMinor: number | null;
+    totalPaidSalaryMinor: number | null;
     monthlyPayrollStatus: string;
     pendingSalaryPaymentsMinor: number | null;
     pendingSalaryPaymentsCount: number | null;
@@ -88,6 +118,8 @@ export interface AdminAnalyticsDto {
   };
   attendanceTrends: AttendanceTrendPointDto[];
   payrollTrends: PayrollTrendPointDto[];
+  employeeAttendanceSummary: EmployeeAttendanceOverviewRowDto[];
+  employeePayableSummary: EmployeePayableSummaryRowDto[];
   departmentHeadcounts: Array<{ department: string; count: number }>;
   recentActivity: Array<{
     id: string;

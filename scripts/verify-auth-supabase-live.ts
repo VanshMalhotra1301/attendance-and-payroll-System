@@ -52,7 +52,6 @@ async function main() {
 
     // 3. Admin creates an ACTIVE Employee + Linked User in Supabase with temporary password
     const branches = await container.repositories.company.listBranches(adminPrincipal.ctx);
-    const shifts = await container.repositories.company.listWorkShifts(adminPrincipal.ctx);
 
     const created = await container.services.employee.createEmployee(adminPrincipal.ctx, {
       employeeCode: testCode,
@@ -61,7 +60,6 @@ async function main() {
       workEmail: testEmail,
       phone: '+91-9811099999',
       branchId: branches[0]!.id,
-      defaultShiftId: shifts[0]!.id,
       employmentType: 'FULL_TIME',
       joiningDate: '2026-12-26',
       userRole: 'EMPLOYEE',

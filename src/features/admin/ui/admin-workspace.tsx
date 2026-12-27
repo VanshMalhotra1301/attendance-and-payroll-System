@@ -1,16 +1,19 @@
 'use client';
 
-import { useCallback, useState, type ChangeEvent, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Archive,
   ArrowUpDown,
+  Check,
   ChevronLeft,
   ChevronRight,
   DatabaseBackup,
   ExternalLink,
   FileSpreadsheet,
+  Minus,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -38,13 +41,16 @@ import type {
   PayslipDto,
   SalaryComponentDto,
   SalaryPaymentDto,
-  WorkShiftDto,
 } from '@shared/contracts';
-import { hasAnyPermission, hasPermission, type OrgRole } from '@shared/security/permissions';
-import { AdminAttendancePanel } from '@features/attendance/ui/admin-attendance-panel';
-import { PasswordInput, PasswordStrengthMeter } from '@features/auth/ui/password-field';
-import { AdminPayrollPanel } from '@features/payroll/ui/admin-payroll-panel';
-import { AdminAnalyticsPanel } from '@features/reporting/ui/admin-analytics-panel';
+import {
+  ALL_PERMISSIONS,
+  PERMISSION_LABELS,
+  ROLE_PERMISSION_MATRIX,
+  hasAnyPermission,
+  hasPermission,
+  type OrgRole,
+} from '@shared/security/permissions';
+import { PasswordInput } from '@features/auth/ui/password-field';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
@@ -76,6 +82,135 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@components/ui/tabs';
 import { Textarea } from '@components/ui/textarea';
 import { useToast } from '@components/ui/toast';
 
+const DynamicAdminAnalyticsPanel = dynamic(
+  () => import('@features/reporting/ui/admin-analytics-panel').then((m) => m.AdminAnalyticsPanel),
+  { ssr: false, loading: () => <TableSkeleton rows={6} cols={5} /> },
+);
+const DynamicAdminAttendancePanel = dynamic(
+  () => import('@features/attendance/ui/admin-attendance-panel').then((m) => m.AdminAttendancePanel),
+  { ssr: false, loading: () => <TableSkeleton rows={6} cols={5} /> },
+);
+const DynamicAdminPayrollPanel = dynamic(
+  () => import('@features/payroll/ui/admin-payroll-panel').then((m) => m.AdminPayrollPanel),
+  { ssr: false, loading: () => <TableSkeleton rows={6} cols={6} /> },
+);
+const DynamicPasswordStrengthMeter = dynamic(
+  () => import('@features/auth/ui/password-field').then((m) => m.PasswordStrengthMeter),
+  { ssr: false },
+);
+
+const ROLE_COLUMNS: ReadonlyArray<{ role: OrgRole; label: string }> = [
+  { role: 'OWNER', label: 'Owner' },
+  { role: 'ADMIN', label: 'Admin' },
+  { role: 'HR_MANAGER', label: 'HR Manager' },
+  { role: 'ACCOUNTS_MANAGER', label: 'Accounts Mgr' },
+  { role: 'EMPLOYEE', label: 'Employee' },
+];
+
+const EmployeeDirectoryRow = memo(function EmployeeDirectoryRow({
+  emp,
+  canReadSalary,
+  canManageEmployees,
+  onViewProfile,
+  onEdit,
+  onToggleStatus,
+  onIssueInvite,
+  onArchive,
+}: {
+  emp: EmployeeDto;
+  canReadSalary: boolean;
+  canManageEmployees: boolean;
+  onViewProfile: (id: string) => void;
+  onEdit: (emp: EmployeeDto) => void;
+  onToggleStatus: (emp: EmployeeDto) => void;
+  onIssueInvite: (id: string, fullName: string) => void;
+  onArchive: (emp: EmployeeDto) => void;
+}) {
+  const archived = Boolean(emp.archivedAt) || emp.status === 'TERMINATED';
+  return (
+    <TableRow>
+      <TableCell className="font-mono text-xs">{emp.employeeCode}</TableCell>
+      <TableCell>
+        <Link
+          href={`/admin/employees/${emp.id}`}
+          className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary hover:underline"
+        >
+          <span>{emp.fullName}</span>
+          <ExternalLink className="h-3 w-3 opacity-50" />
+        </Link>
+        <div className="text-xs text-muted-foreground">
+          {emp.workEmail} {emp.phone ? `· ${emp.phone}` : ''}
+        </div>
+      </TableCell>
+      <TableCell className="text-xs text-muted-foreground">
+        <div className="font-medium text-foreground">{emp.designationTitle ?? 'Unassigned'}</div>
+        <div>{emp.departmentName ?? 'General'}</div>
+      </TableCell>
+      {canReadSalary && (
+        <TableCell className="tabular-nums text-xs font-medium">
+          {emp.monthlySalaryFormatted ?? '—'}
+        </TableCell>
+      )}
+      <TableCell className="tabular-nums text-xs text-muted-foreground">{emp.joiningDate}</TableCell>
+      <TableCell>
+        <Badge
+          variant={
+            emp.status === 'ACTIVE'
+              ? 'success'
+              : emp.status === 'TERMINATED'
+                ? 'destructive'
+                : 'warning'
+          }
+        >
+          {emp.status}
+        </Badge>
+      </TableCell>
+      <TableCell className="text-right">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 w-8 px-0"
+              aria-label={`Actions for ${emp.fullName}`}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuLabel>Manage Employee</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => onViewProfile(emp.id)}>
+              View Profile, Documents &amp; History
+            </DropdownMenuItem>
+            {canManageEmployees && !archived && (
+              <>
+                <DropdownMenuItem onClick={() => onEdit(emp)}>
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>Edit Details</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onToggleStatus(emp)}>
+                  <Power className="h-3.5 w-3.5" />
+                  <span>{emp.status === 'SUSPENDED' ? 'Activate' : 'Deactivate'}</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onIssueInvite(emp.id, emp.fullName)}>
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>Issue Invite Link</span>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => onArchive(emp)} className="text-destructive">
+                  <Archive className="h-3.5 w-3.5" />
+                  <span>Process Exit / Archive</span>
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </TableCell>
+    </TableRow>
+  );
+});
+
 const WEEKDAY_LABELS = [
   { day: 1, short: 'Mon' },
   { day: 2, short: 'Tue' },
@@ -92,7 +227,6 @@ export interface AdminWorkspaceProps {
   branches: readonly { id: string; name: string; code: string; timezone: string | null; isHeadquarters: boolean }[];
   departments: readonly { id: string; name: string; code: string }[];
   designations: readonly { id: string; title: string; code: string }[];
-  shifts: readonly WorkShiftDto[];
   employees: readonly EmployeeDto[];
   allEmployees?: readonly EmployeeDto[];
   employeesPagination: PaginationMeta;
@@ -140,6 +274,20 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
         ? 'payroll'
         : 'settings';
 
+  const [activeTab, setActiveTab] = useState(defaultTab);
+  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<string>>(() => new Set([defaultTab]));
+  const searchMountedRef = useRef(false);
+
+  function handleTabChange(nextTab: string) {
+    setActiveTab(nextTab);
+    setVisitedTabs((prev) => {
+      if (prev.has(nextTab)) return prev;
+      const next = new Set(prev);
+      next.add(nextTab);
+      return next;
+    });
+  }
+
   // Directory state backed by GET /api/v1/employees
   const [employees, setEmployees] = useState<EmployeeDto[]>(() => [...props.employees]);
   const [pagination, setPagination] = useState<PaginationMeta>(props.employeesPagination);
@@ -171,7 +319,6 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
   const [newBranchId, setNewBranchId] = useState(props.branches[0]?.id ?? '');
   const [newDeptId, setNewDeptId] = useState(props.departments[0]?.id ?? '__none__');
   const [newDesigId, setNewDesigId] = useState(props.designations[0]?.id ?? '__none__');
-  const [newShiftId, setNewShiftId] = useState(props.shifts[0]?.id ?? '');
   const [newRole, setNewRole] = useState<OrgRole>('EMPLOYEE');
   const [newSalaryMajor, setNewSalaryMajor] = useState('');
   const [newJoiningDate, setNewJoiningDate] = useState(todayIso);
@@ -284,6 +431,19 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
     [pagination.page, pagination.pageSize, sortBy, sortOrder, includeArchived, searchQuery, statusFilter, departmentFilter],
   );
 
+  // Debounce employee search keystrokes (300ms) to avoid redundant API/DB queries.
+  useEffect(() => {
+    if (!searchMountedRef.current) {
+      searchMountedRef.current = true;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchEmployees({ search: searchQuery, page: 1 });
+    }, 300);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery]);
+
   async function refreshAuditLogs() {
     if (!canReadAudit) return;
     const res = await fetch('/api/v1/audit-logs?page=1&pageSize=20');
@@ -298,8 +458,8 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
   async function handleAddEmployee(e: FormEvent) {
     e.preventDefault();
     if (!newFirstName.trim() || !newLastName.trim() || !newEmail.trim()) return;
-    if (!newBranchId || !newShiftId) {
-      toast({ title: 'Missing branch or shift', variant: 'error' });
+    if (!newBranchId) {
+      toast({ title: 'Missing branch', variant: 'error' });
       return;
     }
 
@@ -337,7 +497,6 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
           branchId: newBranchId,
           departmentId: newDeptId === '__none__' ? undefined : newDeptId,
           designationId: newDesigId === '__none__' ? undefined : newDesigId,
-          defaultShiftId: newShiftId,
           employmentType: 'FULL_TIME',
           joiningDate: newJoiningDate,
           userRole: newRole,
@@ -678,7 +837,7 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            {settings.workingDays.length} working days · {props.shifts.length} shifts
+            {settings.workingDays.length} working days · Fixed 30-day payroll
           </CardContent>
         </Card>
 
@@ -699,8 +858,8 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
         </Card>
       </div>
 
-      {/* Main Portal Tabs */}
-      <Tabs defaultValue={defaultTab}>
+      {/* Main Portal Tabs (Heavy panels lazy-loaded on first visit) */}
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <TabsList>
             {canViewAnalytics && <TabsTrigger value="analytics">Analytics</TabsTrigger>}
@@ -774,29 +933,16 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                         <Input id="emp-phone" placeholder="+91-98110..." value={newPhone} onChange={(e) => setNewPhone(e.target.value)} />
                       </div>
                     </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="space-y-1">
-                        <Label htmlFor="emp-branch">Branch</Label>
-                        <Select value={newBranchId} onValueChange={setNewBranchId}>
-                          <SelectTrigger id="emp-branch"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            {branches.map((b) => (
-                              <SelectItem key={b.id} value={b.id}>{b.name} ({b.code})</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="emp-shift">Shift</Label>
-                        <Select value={newShiftId} onValueChange={setNewShiftId}>
-                          <SelectTrigger id="emp-shift"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            {props.shifts.map((s) => (
-                              <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="emp-branch">Branch</Label>
+                      <Select value={newBranchId} onValueChange={setNewBranchId}>
+                        <SelectTrigger id="emp-branch"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {branches.map((b) => (
+                            <SelectItem key={b.id} value={b.id}>{b.name} ({b.code})</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="space-y-1">
@@ -907,7 +1053,7 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                             required
                             minLength={10}
                           />
-                          <PasswordStrengthMeter password={customPassword} minLength={settings.minPasswordLength} />
+                          <DynamicPasswordStrengthMeter password={customPassword} minLength={settings.minPasswordLength} />
                         </div>
                         <div className="space-y-1">
                           <Label htmlFor="emp-confirm-pw">Confirm Password</Label>
@@ -962,7 +1108,7 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
         {/* Analytics & Executive Dashboard */}
         {props.analytics && (
           <TabsContent value="analytics">
-            <AdminAnalyticsPanel initialAnalytics={props.analytics} />
+            {visitedTabs.has('analytics') && <DynamicAdminAnalyticsPanel initialAnalytics={props.analytics} />}
           </TabsContent>
         )}
 
@@ -982,11 +1128,7 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                       <Input
                         placeholder="Search ID, name, email..."
                         value={searchQuery}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setSearchQuery(val);
-                          void fetchEmployees({ search: val, page: 1 });
-                        }}
+                        onChange={(e) => setSearchQuery(e.target.value)}
                         className="h-8 pl-8 text-xs"
                       />
                     </div>
@@ -1098,98 +1240,19 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {employees.map((emp) => {
-                          const archived = Boolean(emp.archivedAt) || emp.status === 'TERMINATED';
-                          return (
-                            <TableRow key={emp.id}>
-                              <TableCell className="font-mono text-xs">{emp.employeeCode}</TableCell>
-                              <TableCell>
-                                <Link
-                                  href={`/admin/employees/${emp.id}`}
-                                  className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary hover:underline"
-                                >
-                                  <span>{emp.fullName}</span>
-                                  <ExternalLink className="h-3 w-3 opacity-50" />
-                                </Link>
-                                <div className="text-xs text-muted-foreground">
-                                  {emp.workEmail} {emp.phone ? `· ${emp.phone}` : ''}
-                                </div>
-                              </TableCell>
-                              <TableCell className="text-xs text-muted-foreground">
-                                <div className="font-medium text-foreground">
-                                  {emp.designationTitle ?? 'Unassigned'}
-                                </div>
-                                <div>{emp.departmentName ?? 'General'}</div>
-                              </TableCell>
-                              {canReadSalary && (
-                                <TableCell className="tabular-nums text-xs font-medium">
-                                  {emp.monthlySalaryFormatted ?? '—'}
-                                </TableCell>
-                              )}
-                              <TableCell className="tabular-nums text-xs text-muted-foreground">
-                                {emp.joiningDate}
-                              </TableCell>
-                              <TableCell>
-                                <Badge
-                                  variant={
-                                    emp.status === 'ACTIVE'
-                                      ? 'success'
-                                      : emp.status === 'TERMINATED'
-                                        ? 'destructive'
-                                        : 'warning'
-                                  }
-                                >
-                                  {emp.status}
-                                </Badge>
-                              </TableCell>
-                              <TableCell className="text-right">
-                                <DropdownMenu>
-                                  <DropdownMenuTrigger asChild>
-                                    <Button
-                                      variant="ghost"
-                                      size="sm"
-                                      className="h-8 w-8 px-0"
-                                      aria-label={`Actions for ${emp.fullName}`}
-                                    >
-                                      <MoreHorizontal className="h-4 w-4" />
-                                    </Button>
-                                  </DropdownMenuTrigger>
-                                  <DropdownMenuContent align="end">
-                                    <DropdownMenuLabel>Manage Employee</DropdownMenuLabel>
-                                    <DropdownMenuSeparator />
-                                    <DropdownMenuItem onClick={() => router.push(`/admin/employees/${emp.id}`)}>
-                                      View Profile, Documents &amp; History
-                                    </DropdownMenuItem>
-                                    {canManageEmployees && !archived && (
-                                      <>
-                                        <DropdownMenuItem onClick={() => openEditModal(emp)}>
-                                          <Pencil className="h-3.5 w-3.5" />
-                                          <span>Edit Details</span>
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem onClick={() => void handleToggleStatus(emp)}>
-                                          <Power className="h-3.5 w-3.5" />
-                                          <span>{emp.status === 'SUSPENDED' ? 'Activate' : 'Deactivate'}</span>
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem onClick={() => void handleIssueInvite(emp.id, emp.fullName)}>
-                                          <UserPlus className="h-3.5 w-3.5" />
-                                          <span>Issue Invite Link</span>
-                                        </DropdownMenuItem>
-                                        <DropdownMenuSeparator />
-                                        <DropdownMenuItem
-                                          onClick={() => setArchivingEmp(emp)}
-                                          className="text-destructive"
-                                        >
-                                          <Archive className="h-3.5 w-3.5" />
-                                          <span>Process Exit / Archive</span>
-                                        </DropdownMenuItem>
-                                      </>
-                                    )}
-                                  </DropdownMenuContent>
-                                </DropdownMenu>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
+                        {employees.map((emp) => (
+                          <EmployeeDirectoryRow
+                            key={emp.id}
+                            emp={emp}
+                            canReadSalary={canReadSalary}
+                            canManageEmployees={canManageEmployees}
+                            onViewProfile={(id) => router.push(`/admin/employees/${id}`)}
+                            onEdit={openEditModal}
+                            onToggleStatus={(target) => void handleToggleStatus(target)}
+                            onIssueInvite={(id, name) => void handleIssueInvite(id, name)}
+                            onArchive={setArchivingEmp}
+                          />
+                        ))}
                       </TableBody>
                     </Table>
 
@@ -1235,35 +1298,39 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                 Read-only view: your current role permits viewing attendance, while modifying attendance requires Attendance Management permission.
               </div>
             )}
-            <AdminAttendancePanel
-              companyTimezone={settings.timezone}
-              employees={props.allEmployees ?? props.employees}
-              branches={branches}
-              shifts={props.shifts}
-              initialAttendance={props.attendance}
-              initialRegularizations={props.regularizations}
-              initialLeaveRequests={props.leaveRequests}
-              initialLeaveTypes={props.leaveTypes}
-              initialHolidays={props.holidays}
-              onRefreshAuditLogs={() => void refreshAuditLogs()}
-            />
+            {visitedTabs.has('attendance') && (
+              <DynamicAdminAttendancePanel
+                companyTimezone={settings.timezone}
+                employees={props.allEmployees ?? props.employees}
+                branches={branches}
+                weeklyOffDays={settings.weeklyOffDays}
+                initialAttendance={props.attendance}
+                initialRegularizations={props.regularizations}
+                initialLeaveRequests={props.leaveRequests}
+                initialLeaveTypes={props.leaveTypes}
+                initialHolidays={props.holidays}
+                onRefreshAuditLogs={() => void refreshAuditLogs()}
+              />
+            )}
           </TabsContent>
         )}
 
         {/* Payroll & Advances */}
         {canViewPayroll && (
           <TabsContent value="payroll">
-            <AdminPayrollPanel
-              currency={settings.currency}
-              employees={props.allEmployees ?? props.employees}
-              initialRuns={props.payrollRuns}
-              initialPolicies={props.policies}
-              initialComponents={props.salaryComponents}
-              initialAdvances={props.advances}
-              initialPayslips={props.payslips}
-              initialPayments={props.salaryPayments}
-              onRefreshAuditLogs={() => void refreshAuditLogs()}
-            />
+            {visitedTabs.has('payroll') && (
+              <DynamicAdminPayrollPanel
+                currency={settings.currency}
+                employees={props.allEmployees ?? props.employees}
+                initialRuns={props.payrollRuns}
+                initialPolicies={props.policies}
+                initialComponents={props.salaryComponents}
+                initialAdvances={props.advances}
+                initialPayslips={props.payslips}
+                initialPayments={props.salaryPayments}
+                onRefreshAuditLogs={() => void refreshAuditLogs()}
+              />
+            )}
           </TabsContent>
         )}
 
@@ -1291,6 +1358,10 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                       <img
                         src={logoUrl}
                         alt="Organisation logo"
+                        width={48}
+                        height={48}
+                        loading="lazy"
+                        decoding="async"
                         className="h-12 w-12 rounded-md border object-contain bg-background p-1"
                       />
                     ) : (
@@ -1539,6 +1610,72 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
               )}
             </div>
           </div>
+
+          {/* Role-Wise Access Control & Permission Matrix */}
+          <Card className="mt-6">
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-4 w-4 text-primary" />
+                  <CardTitle className="text-base">Role-Permission Access Matrix</CardTitle>
+                </div>
+                {canManageUsers && (
+                  <Button size="sm" variant="outline" asChild>
+                    <Link href="/admin/users">Manage User Roles &amp; Overrides →</Link>
+                  </Button>
+                )}
+              </div>
+              <CardDescription>
+                Server-enforced capabilities across all five Bhawani Auto Parts roles. Only Owner can manage Owner credentials or export full system backups.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Capability / Module Permission</TableHead>
+                    {ROLE_COLUMNS.map((col) => (
+                      <TableHead key={col.role} className="text-center whitespace-nowrap">
+                        {col.label}
+                      </TableHead>
+                    ))}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {ALL_PERMISSIONS.map((perm) => (
+                    <TableRow key={perm}>
+                      <TableCell className="text-xs">
+                        <div className="font-medium text-foreground">{PERMISSION_LABELS[perm]}</div>
+                        <div className="font-mono text-[10px] text-muted-foreground">{perm}</div>
+                      </TableCell>
+                      {ROLE_COLUMNS.map((col) => {
+                        const granted = ROLE_PERMISSION_MATRIX[col.role].includes(perm);
+                        return (
+                          <TableCell key={col.role} className="text-center">
+                            {granted ? (
+                              <span
+                                className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                title={`${col.label}: Granted`}
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </span>
+                            ) : (
+                              <span
+                                className="inline-flex h-5 w-5 items-center justify-center text-muted-foreground/50"
+                                title={`${col.label}: Restricted`}
+                              >
+                                <Minus className="h-3 w-3" />
+                              </span>
+                            )}
+                          </TableCell>
+                        );
+                      })}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
         </TabsContent>
 
         {/* Quick Audit Trail Preview */}

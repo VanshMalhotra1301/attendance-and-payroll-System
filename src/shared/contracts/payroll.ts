@@ -9,11 +9,7 @@ import {
 } from './common';
 import { SalaryCalcTypeSchema } from './employee';
 
-export const ProrationBasisSchema = z.enum([
-  'CALENDAR_DAYS',
-  'FIXED_30_DAYS',
-  'SCHEDULED_WORKING_DAYS',
-]);
+export const ProrationBasisSchema = z.enum(['FIXED_30_DAYS']);
 export const RoundingModeSchema = z.enum(['HALF_UP', 'BANKERS', 'FLOOR', 'CEILING']);
 export const SalaryComponentCategorySchema = z.enum([
   'EARNING',
@@ -59,15 +55,13 @@ export const CreatePayrollPolicySchema = z.object({
   name: z.string().trim().min(2).max(140),
   payCycleAnchorDay: z.number().int().min(1).max(28).default(1),
   paydayOffsetDays: z.number().int().min(0).max(31).default(5),
-  prorationBasis: ProrationBasisSchema.default('CALENDAR_DAYS'),
+  prorationBasis: ProrationBasisSchema.default('FIXED_30_DAYS'),
   roundingMode: RoundingModeSchema.default('HALF_UP'),
-  overtimeMultiplierBps: BasisPointsSchema.default(15000),
-  lateGracePenaltyEnabled: z.boolean().default(false),
-  lateCountPerHalfDay: z.number().int().min(1).max(31).default(3),
+  countHolidaysAsPayable: z.boolean().default(false),
+  countPaidLeaveAsPayable: z.boolean().default(true),
+  countWeeklyOffsAsPayable: z.boolean().default(false),
   autoDeductApprovedAdvances: z.boolean().default(true),
-  customDivisorDays: z.number().int().min(15).max(31).nullable().optional(),
-  unmarkedDaysAsPresent: z.boolean().default(true),
-  dailyWorkHours: z.number().min(4).max(16).default(8),
+  unmarkedDaysAsPresent: z.boolean().default(false),
   isDefault: z.boolean().default(false),
   effectiveFrom: LocalDateSchema,
 });
@@ -161,13 +155,11 @@ export interface PayrollPolicyDto {
   paydayOffsetDays: number;
   prorationBasis: z.infer<typeof ProrationBasisSchema>;
   roundingMode: z.infer<typeof RoundingModeSchema>;
-  overtimeMultiplierBps: number;
-  lateGracePenaltyEnabled: boolean;
-  lateCountPerHalfDay: number;
+  countHolidaysAsPayable: boolean;
+  countPaidLeaveAsPayable: boolean;
+  countWeeklyOffsAsPayable: boolean;
   autoDeductApprovedAdvances: boolean;
-  customDivisorDays: number | null;
   unmarkedDaysAsPresent: boolean;
-  dailyWorkHours: number;
   isDefault: boolean;
   isActive: boolean;
   effectiveFrom: string;
@@ -205,14 +197,24 @@ export interface PayrollEntryDto {
   employeeCode?: string;
   employeeName?: string;
   salaryPackageId: string | null;
+  monthlySalaryMinor: number;
+  dailySalaryMinor: number;
   periodDaysHalf: number;
+  presentDays: number;
+  halfDays: number;
+  absentDays: number;
+  paidLeaveDays: number;
+  unpaidLeaveDays: number;
+  holidayDays: number;
   payableDaysHalf: number;
   lopDaysHalf: number;
-  overtimeMinutes: number;
+  attendanceSalaryMinor: number;
+  bonusMinor: number;
   grossEarningsMinor: number;
   totalDeductionsMinor: number;
   employerContribMinor: number;
   advanceDeductedMinor: number;
+  otherDeductionsMinor: number;
   netPayMinor: number;
   paidAmountMinor: number;
   remainingAmountMinor: number;

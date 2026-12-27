@@ -71,7 +71,6 @@ export const CreateEmployeeSchema = z.object({
   branchId: UuidSchema,
   departmentId: UuidSchema.optional(),
   designationId: UuidSchema.optional(),
-  defaultShiftId: UuidSchema,
   managerId: UuidSchema.optional(),
   employmentType: EmploymentTypeSchema.default('FULL_TIME'),
   joiningDate: LocalDateSchema,
@@ -100,7 +99,6 @@ export const UpdateEmployeeSchema = z.object({
   branchId: UuidSchema.optional(),
   departmentId: UuidSchema.nullable().optional(),
   designationId: UuidSchema.nullable().optional(),
-  defaultShiftId: UuidSchema.optional(),
   managerId: UuidSchema.nullable().optional(),
   employmentType: EmploymentTypeSchema.optional(),
   joiningDate: LocalDateSchema.optional(),
@@ -214,8 +212,6 @@ export interface EmployeeDto {
   departmentName?: string | null;
   designationId: string | null;
   designationTitle?: string | null;
-  defaultShiftId: string;
-  shiftName?: string;
   managerId: string | null;
   employmentType: z.infer<typeof EmploymentTypeSchema>;
   status: z.infer<typeof EmployeeStatusSchema>;

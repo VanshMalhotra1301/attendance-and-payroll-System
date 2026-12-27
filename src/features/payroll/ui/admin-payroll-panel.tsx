@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
+import dynamic from 'next/dynamic';
 import {
   Banknote,
   Calculator,
@@ -41,7 +42,12 @@ import { Label } from '@components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@components/ui/table';
 import { useToast } from '@components/ui/toast';
-import { PayslipViewerDialog, formatMoneyMinorClient } from './payslip-viewer-dialog';
+import { formatMoneyMinorClient } from './payslip-viewer-dialog';
+
+const DynamicPayslipViewerDialog = dynamic(
+  () => import('./payslip-viewer-dialog').then((m) => m.PayslipViewerDialog),
+  { ssr: false },
+);
 
 function settlementBadgeVariant(
   status: string,
@@ -91,27 +97,23 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
   );
   const [generatingRun, setGeneratingRun] = useState(false);
 
-  // Policy edit modal
+  // Policy edit modal (Fixed 30-Day Basis)
   const activePolicy = policies.find((p) => p.isDefault) ?? policies[0] ?? null;
   const [policyOpen, setPolicyOpen] = useState(false);
-  const [polBasis, setPolBasis] = useState(activePolicy?.prorationBasis ?? 'CALENDAR_DAYS');
-  const [polDivisor, setPolDivisor] = useState(
-    activePolicy?.customDivisorDays ? String(activePolicy.customDivisorDays) : '',
+  const [polCountHolidays, setPolCountHolidays] = useState(
+    activePolicy?.countHolidaysAsPayable ?? false,
   );
-  const [polOtBps, setPolOtBps] = useState(
-    activePolicy ? String(activePolicy.overtimeMultiplierBps) : '15000',
+  const [polCountPaidLeave, setPolCountPaidLeave] = useState(
+    activePolicy?.countPaidLeaveAsPayable ?? true,
   );
-  const [polLatePenalty, setPolLatePenalty] = useState(
-    activePolicy?.lateGracePenaltyEnabled ?? false,
-  );
-  const [polLateCount, setPolLateCount] = useState(
-    activePolicy ? String(activePolicy.lateCountPerHalfDay) : '3',
+  const [polCountWeeklyOffs, setPolCountWeeklyOffs] = useState(
+    activePolicy?.countWeeklyOffsAsPayable ?? false,
   );
   const [polAutoAdvance, setPolAutoAdvance] = useState(
     activePolicy?.autoDeductApprovedAdvances ?? true,
   );
   const [polUnmarkedPresent, setPolUnmarkedPresent] = useState(
-    activePolicy?.unmarkedDaysAsPresent ?? true,
+    activePolicy?.unmarkedDaysAsPresent ?? false,
   );
 
   // New Salary Component modal
@@ -266,11 +268,10 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        prorationBasis: polBasis,
-        customDivisorDays: polDivisor ? Number(polDivisor) : null,
-        overtimeMultiplierBps: Number(polOtBps),
-        lateGracePenaltyEnabled: polLatePenalty,
-        lateCountPerHalfDay: Number(polLateCount),
+        prorationBasis: 'FIXED_30_DAYS',
+        countHolidaysAsPayable: polCountHolidays,
+        countPaidLeaveAsPayable: polCountPaidLeave,
+        countWeeklyOffsAsPayable: polCountWeeklyOffs,
         autoDeductApprovedAdvances: polAutoAdvance,
         unmarkedDaysAsPresent: polUnmarkedPresent,
         expectedVersion: activePolicy.version,
@@ -431,16 +432,9 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
               <CardTitle>Payroll Policy &amp; Monthly Run Engine</CardTitle>
               <CardDescription>
                 Policy: <span className="font-medium text-foreground">{activePolicy?.name ?? 'Default'}</span> ·{' '}
-                Divisor:{' '}
-                <span className="font-mono">
-                  {activePolicy?.customDivisorDays
-                    ? `${activePolicy.customDivisorDays}d custom`
-                    : activePolicy?.prorationBasis}
-                </span>{' '}
-                · OT:{' '}
-                <span className="tabular-nums">
-                  {activePolicy ? (activePolicy.overtimeMultiplierBps / 10000).toFixed(2) : '1.50'}x
-                </span>
+                Basis: <span className="font-mono">Fixed 30 Days (Monthly / 30)</span> · Holidays:{' '}
+                <span>{activePolicy?.countHolidaysAsPayable ? 'Payable' : 'Non-Payable'}</span> · Paid Leave:{' '}
+                <span>{activePolicy?.countPaidLeaveAsPayable ?? true ? 'Payable' : 'Unpaid'}</span>
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -453,62 +447,41 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                 </DialogTrigger>
                 <DialogContent>
                   <DialogHeader>
-                    <DialogTitle>Payroll Policy Rules</DialogTitle>
+                    <DialogTitle>Payroll Policy Rules (Fixed 30-Day)</DialogTitle>
                     <DialogDescription>
-                      Configure proration divisor, overtime multiplier, late penalty, and advance auto-recovery.
+                      Daily Salary is always Monthly Fixed Salary / 30. Configure leave, holiday, weekly-off &amp; advance treatment.
                     </DialogDescription>
                   </DialogHeader>
                   <form onSubmit={handleSavePolicy} className="space-y-3">
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="space-y-1">
-                        <Label>Proration Divisor Basis</Label>
-                        <Select value={polBasis} onValueChange={(v) => setPolBasis(v as typeof polBasis)}>
-                          <SelectTrigger><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="CALENDAR_DAYS">Calendar Days (28–31)</SelectItem>
-                            <SelectItem value="FIXED_30_DAYS">Fixed 30 Days</SelectItem>
-                            <SelectItem value="SCHEDULED_WORKING_DAYS">Scheduled Working Days</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="pol-div">Custom Divisor Days (optional)</Label>
-                        <Input
-                          id="pol-div"
-                          type="number"
-                          min={15}
-                          max={31}
-                          placeholder="e.g. 26"
-                          value={polDivisor}
-                          onChange={(e) => setPolDivisor(e.target.value)}
-                        />
-                      </div>
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="space-y-1">
-                        <Label htmlFor="pol-ot">Overtime Multiplier (bps)</Label>
-                        <Input
-                          id="pol-ot"
-                          type="number"
-                          min={10000}
-                          max={40000}
-                          value={polOtBps}
-                          onChange={(e) => setPolOtBps(e.target.value)}
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="pol-late-n">Lates per Half-Day Penalty</Label>
-                        <Input
-                          id="pol-late-n"
-                          type="number"
-                          min={1}
-                          max={31}
-                          value={polLateCount}
-                          onChange={(e) => setPolLateCount(e.target.value)}
-                        />
-                      </div>
+                    <div className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                      <span className="font-semibold text-foreground">Fixed 30-Day Divisor Active:</span>{' '}
+                      Daily Rate = Monthly Salary / 30 (applies uniformly across 28, 29, 30, and 31-day months).
                     </div>
                     <div className="space-y-2 text-xs">
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={polCountPaidLeave}
+                          onChange={(e) => setPolCountPaidLeave(e.target.checked)}
+                        />
+                        <span>Count approved paid leave days as payable attendance</span>
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={polCountHolidays}
+                          onChange={(e) => setPolCountHolidays(e.target.checked)}
+                        />
+                        <span>Count public holidays as payable days</span>
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={polCountWeeklyOffs}
+                          onChange={(e) => setPolCountWeeklyOffs(e.target.checked)}
+                        />
+                        <span>Count weekly off days as payable days</span>
+                      </label>
                       <label className="flex items-center gap-2">
                         <input
                           type="checkbox"
@@ -520,18 +493,10 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                       <label className="flex items-center gap-2">
                         <input
                           type="checkbox"
-                          checked={polLatePenalty}
-                          onChange={(e) => setPolLatePenalty(e.target.checked)}
-                        />
-                        <span>Enable late arrival half-day deduction</span>
-                      </label>
-                      <label className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
                           checked={polUnmarkedPresent}
                           onChange={(e) => setPolUnmarkedPresent(e.target.checked)}
                         />
-                        <span>Treat unmarked workdays as present (salaried LOP mode)</span>
+                        <span>Treat unmarked workdays as present (salaried default)</span>
                       </label>
                     </div>
                     <DialogFooter>
@@ -740,16 +705,22 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
               </div>
             </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>Employee</TableHead>
-                  <TableHead>Payable / LOP</TableHead>
-                  <TableHead>Gross Earnings</TableHead>
-                  <TableHead>Deductions</TableHead>
-                  <TableHead>Net Payable</TableHead>
-                  <TableHead>Payment</TableHead>
+                  <TableHead className="text-right">Monthly Fixed</TableHead>
+                  <TableHead className="text-right">Daily (/30)</TableHead>
+                  <TableHead className="text-right">P / H / A / PL / UL</TableHead>
+                  <TableHead className="text-right">Payable</TableHead>
+                  <TableHead className="text-right">Att. Salary</TableHead>
+                  <TableHead className="text-right">Bonus</TableHead>
+                  <TableHead className="text-right">Advances</TableHead>
+                  <TableHead className="text-right">Other Ded.</TableHead>
+                  <TableHead className="text-right">Net Payable</TableHead>
+                  <TableHead className="text-right">Paid</TableHead>
+                  <TableHead>Balance / Status</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -762,29 +733,41 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                   return (
                     <TableRow key={entry.id}>
                       <TableCell className="text-xs">
-                        <div className="font-semibold">
+                        <div className="font-semibold whitespace-nowrap">
                           {entry.employeeCode} · {entry.employeeName ?? entry.employeeId}
                         </div>
-                        <div className="text-[11px] text-muted-foreground">
-                          {entry.lineItems
-                            .map((li) => `${li.code}:${(li.amountMinor / 100).toFixed(0)}`)
-                            .join(' · ')}
-                        </div>
                       </TableCell>
-                      <TableCell className="tabular-nums text-xs">
-                        {entry.payableDaysHalf / 2}d / {entry.lopDaysHalf / 2}d LOP
-                        {entry.overtimeMinutes > 0 && ` (+${entry.overtimeMinutes}m OT)`}
+                      <TableCell className="text-right tabular-nums text-xs whitespace-nowrap">
+                        {formatMoneyMinorClient(entry.monthlySalaryMinor, activeDetail.run.currency)}
                       </TableCell>
-                      <TableCell className="tabular-nums text-xs text-emerald-700 dark:text-emerald-400">
-                        {formatMoneyMinorClient(entry.grossEarningsMinor, activeDetail.run.currency)}
+                      <TableCell className="text-right tabular-nums text-xs whitespace-nowrap">
+                        {formatMoneyMinorClient(entry.dailySalaryMinor, activeDetail.run.currency)}
                       </TableCell>
-                      <TableCell className="tabular-nums text-xs text-rose-700 dark:text-rose-400">
-                        {formatMoneyMinorClient(entry.totalDeductionsMinor, activeDetail.run.currency)}
+                      <TableCell className="text-right tabular-nums text-[11px] text-muted-foreground whitespace-nowrap">
+                        {entry.presentDays}P / {entry.halfDays}H / {entry.absentDays}A · PL:{entry.paidLeaveDays} UL:{entry.unpaidLeaveDays}
                       </TableCell>
-                      <TableCell className="tabular-nums text-xs font-bold">
+                      <TableCell className="text-right tabular-nums text-xs font-medium whitespace-nowrap">
+                        {entry.payableDaysHalf / 2}d
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-xs whitespace-nowrap">
+                        {formatMoneyMinorClient(entry.attendanceSalaryMinor, activeDetail.run.currency)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-xs text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                        {formatMoneyMinorClient(entry.bonusMinor, activeDetail.run.currency)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-xs text-rose-700 dark:text-rose-400 whitespace-nowrap">
+                        {formatMoneyMinorClient(entry.advanceDeductedMinor, activeDetail.run.currency)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-xs text-rose-700 dark:text-rose-400 whitespace-nowrap">
+                        {formatMoneyMinorClient(entry.otherDeductionsMinor, activeDetail.run.currency)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-xs font-bold whitespace-nowrap">
                         {formatMoneyMinorClient(entry.netPayMinor, activeDetail.run.currency)}
                       </TableCell>
-                      <TableCell className="text-xs">
+                      <TableCell className="text-right tabular-nums text-xs whitespace-nowrap">
+                        {formatMoneyMinorClient(entry.paidAmountMinor, activeDetail.run.currency)}
+                      </TableCell>
+                      <TableCell className="text-xs whitespace-nowrap">
                         <Badge variant={settlementBadgeVariant(entry.paymentStatus)}>
                           {entry.paymentStatus}
                         </Badge>
@@ -1097,7 +1080,9 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
         </DialogContent>
       </Dialog>
 
-      <PayslipViewerDialog payslip={viewingSlip} onClose={() => setViewingSlip(null)} />
+      {viewingSlip && (
+        <DynamicPayslipViewerDialog payslip={viewingSlip} onClose={() => setViewingSlip(null)} />
+      )}
     </div>
   );
 }

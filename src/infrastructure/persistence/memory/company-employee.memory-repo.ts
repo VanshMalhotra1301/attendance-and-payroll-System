@@ -7,7 +7,6 @@ import type {
   Holiday,
   HolidayCalendar,
   OrganisationSettings,
-  WorkShift,
 } from '@modules/company/domain/company';
 import type { CompanyStructureRepository } from '@modules/company/repository/company.repository';
 import type {
@@ -66,26 +65,6 @@ export class InMemoryCompanyStructureRepository implements CompanyStructureRepos
 
   async saveDesignation(_ctx: OrgContext, designation: Designation): Promise<void> {
     this.store.designations.set(designation.id, structuredClone(designation));
-  }
-
-  async listWorkShifts(_ctx: OrgContext): Promise<readonly WorkShift[]> {
-    return Array.from(this.store.workShifts.values()).map((s) => structuredClone(s));
-  }
-
-  async findWorkShiftById(_ctx: OrgContext, shiftId: string): Promise<WorkShift | null> {
-    const found = this.store.workShifts.get(shiftId);
-    return found ? structuredClone(found) : null;
-  }
-
-  async findDefaultWorkShift(_ctx: OrgContext): Promise<WorkShift | null> {
-    const found = Array.from(this.store.workShifts.values()).find(
-      (s) => s.isDefault && s.isActive,
-    );
-    return found ? structuredClone(found) : null;
-  }
-
-  async saveWorkShift(_ctx: OrgContext, shift: WorkShift): Promise<void> {
-    this.store.workShifts.set(shift.id, structuredClone(shift));
   }
 
   async listHolidayCalendars(_ctx: OrgContext, year?: number): Promise<readonly HolidayCalendar[]> {

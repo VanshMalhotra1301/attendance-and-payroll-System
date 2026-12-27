@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
+import dynamic from 'next/dynamic';
 import {
   Award,
   Bell,
@@ -31,7 +32,6 @@ import type {
   PayslipDto,
   SalaryPackageDto,
   SalaryPaymentDto,
-  WorkShiftDto,
 } from '@shared/contracts';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
@@ -49,16 +49,32 @@ import { EmptyState } from '@components/ui/empty-state';
 import { Input } from '@components/ui/input';
 import { Label } from '@components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@components/ui/select';
+import { TableSkeleton } from '@components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@components/ui/tabs';
 import { Textarea } from '@components/ui/textarea';
 import { useToast } from '@components/ui/toast';
-import {
-  MonthlyAttendanceCalendar,
-  formatAttendanceStatusLabel,
-} from '@features/attendance/ui/monthly-calendar';
-import { EmployeePayrollPortal } from '@features/employee/ui/employee-payroll-portal';
+import { formatAttendanceStatusLabel } from '@features/attendance/ui/monthly-calendar';
 import { formatMoneyMinorClient } from '@features/payroll/ui/payslip-viewer-dialog';
+
+const DynamicMonthlyCalendar = dynamic(
+  () => import('@features/attendance/ui/monthly-calendar').then((m) => m.MonthlyAttendanceCalendar),
+  { ssr: false, loading: () => <TableSkeleton rows={4} cols={7} /> },
+);
+const DynamicEmployeePayrollPortal = dynamic(
+  () => import('@features/employee/ui/employee-payroll-portal').then((m) => m.EmployeePayrollPortal),
+  { ssr: false, loading: () => <TableSkeleton rows={4} cols={5} /> },
+);
+
+function fmtTimeInTz(utcIso: string | null, timeZone: string): string {
+  if (!utcIso) return '—';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(utcIso));
+}
 
 export type EmployeePortalTab =
   | 'overview'
@@ -91,7 +107,6 @@ export interface EmployeeSelfServicePortalProps {
   initialLeaveRequests: readonly LeaveRequestDto[];
   leaveTypes: readonly LeaveTypeDto[];
   holidays: readonly HolidayDto[];
-  shifts: readonly WorkShiftDto[];
   payslips: readonly PayslipDto[];
   salaryPayments: readonly SalaryPaymentDto[];
   bonuses: readonly EmployeeBonusItemDto[];
@@ -102,6 +117,19 @@ export interface EmployeeSelfServicePortalProps {
 export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps) {
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<EmployeePortalTab>(props.initialTab ?? 'overview');
+  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<EmployeePortalTab>>(
+    () => new Set([props.initialTab ?? 'overview']),
+  );
+
+  function handleTabChange(nextTab: EmployeePortalTab) {
+    setActiveTab(nextTab);
+    setVisitedTabs((prev) => {
+      if (prev.has(nextTab)) return prev;
+      const next = new Set(prev);
+      next.add(nextTab);
+      return next;
+    });
+  }
 
   // Attendance & punch state
   const [attendance, setAttendance] = useState<AttendanceRecordDto[]>(() => [...props.initialAttendance]);
@@ -417,7 +445,7 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
 
   return (
     <div className="space-y-6">
-      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as EmployeePortalTab)}>
+      <Tabs value={activeTab} onValueChange={(v) => handleTabChange(v as EmployeePortalTab)}>
         <TabsList className="flex w-full flex-wrap justify-start gap-1">
           <TabsTrigger value="overview">Personal Dashboard</TabsTrigger>
           <TabsTrigger value="attendance">Attendance &amp; Calendar</TabsTrigger>
@@ -437,14 +465,14 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
                 <CardDescription>Monthly Attendance ({props.calendarSummary?.month ?? 12}/{props.calendarSummary?.year ?? 2026})</CardDescription>
                 <CardTitle className="text-xl tabular-nums">
                   {props.calendarSummary
-                    ? `${props.calendarSummary.summary.present + props.calendarSummary.summary.late}d Present`
+                    ? `${props.calendarSummary.summary.present}d Present`
                     : `${attendance.length} logs`}
                 </CardTitle>
               </CardHeader>
               <CardContent className="text-xs text-muted-foreground tabular-nums">
                 {props.calendarSummary
-                  ? `Late: ${props.calendarSummary.summary.late}d · Half: ${props.calendarSummary.summary.halfDay}d · OT: ${props.calendarSummary.summary.totalOvertimeMinutes}m`
-                  : 'Check in below to log your shift.'}
+                  ? `Half: ${props.calendarSummary.summary.halfDay}d · Leave: ${props.calendarSummary.summary.leave}d · Payable: ${props.calendarSummary.summary.payableDays}d`
+                  : 'Check in below to log your day attendance.'}
               </CardContent>
             </Card>
 
@@ -575,7 +603,7 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
             <Card>
               <CardHeader>
                 <CardTitle>Upcoming Company Holidays</CardTitle>
-                <CardDescription>Assigned shift weekly offs &amp; holiday schedule</CardDescription>
+                <CardDescription>Bhawani Auto Parts holiday schedule ({props.companyTimezone})</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
                 {props.holidays.length === 0 ? (
@@ -590,12 +618,6 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
                     ))}
                   </div>
                 )}
-                {props.shifts[0] && (
-                  <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                    Assigned Shift: <span className="font-medium text-foreground">{props.shifts[0].name}</span> · Grace{' '}
-                    {props.shifts[0].graceLateMinutes}m
-                  </div>
-                )}
               </CardContent>
             </Card>
           </div>
@@ -603,8 +625,8 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
 
         {/* 2. ATTENDANCE & CALENDAR */}
         <TabsContent value="attendance" className="space-y-6">
-          {profile && (
-            <MonthlyAttendanceCalendar
+          {profile && visitedTabs.has('attendance') && (
+            <DynamicMonthlyCalendar
               defaultEmployeeId={profile.id}
               refreshSignal={calendarRefreshSignal}
             />
@@ -661,10 +683,10 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
                   <SelectContent>
                     <SelectItem value="ALL">All</SelectItem>
                     <SelectItem value="PRESENT">Present</SelectItem>
-                    <SelectItem value="LATE">Late</SelectItem>
                     <SelectItem value="HALF_DAY">Half Day</SelectItem>
                     <SelectItem value="LEAVE">Leave</SelectItem>
                     <SelectItem value="ABSENT">Absent</SelectItem>
+                    <SelectItem value="HOLIDAY">Holiday</SelectItem>
                   </SelectContent>
                 </Select>
                 <Button size="sm" variant="outline" onClick={() => void reloadAttendance()} className="h-8 gap-1">
@@ -681,7 +703,7 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
                   <TableHeader>
                     <TableRow>
                       <TableHead>Date</TableHead>
-                      <TableHead>Worked / Late / OT</TableHead>
+                      <TableHead>Check-In / Out</TableHead>
                       <TableHead>Source</TableHead>
                       <TableHead>Status</TableHead>
                     </TableRow>
@@ -691,9 +713,8 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
                       <TableRow key={att.id}>
                         <TableCell className="tabular-nums text-xs font-medium">{att.attendanceDate}</TableCell>
                         <TableCell className="tabular-nums text-xs text-muted-foreground">
-                          {att.workedMinutes}m
-                          {att.lateMinutes > 0 ? ` · ${att.lateMinutes}m late` : ''}
-                          {att.overtimeMinutes > 0 ? ` · +${att.overtimeMinutes}m OT` : ''}
+                          {fmtTimeInTz(att.firstCheckInUtc, props.companyTimezone)} /{' '}
+                          {fmtTimeInTz(att.lastCheckOutUtc, props.companyTimezone)}
                         </TableCell>
                         <TableCell>
                           <Badge variant="outline" className="font-mono text-[10px]">
@@ -951,12 +972,14 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
             </Card>
           </div>
 
-          <EmployeePayrollPortal
-            currency={currency}
-            payslips={props.payslips}
-            payments={props.salaryPayments}
-            initialAdvances={props.initialAdvances}
-          />
+          {visitedTabs.has('compensation') && (
+            <DynamicEmployeePayrollPortal
+              currency={currency}
+              payslips={props.payslips}
+              payments={props.salaryPayments}
+              initialAdvances={props.initialAdvances}
+            />
+          )}
         </TabsContent>
 
         {/* 5. SELF-SERVICE PROFILE MANAGEMENT */}

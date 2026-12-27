@@ -10,7 +10,6 @@ import type {
   HolidayCalendar as PrismaHolidayCalendar,
   OrganisationSettings as PrismaOrganisationSettings,
   Prisma,
-  WorkShift as PrismaWorkShift,
 } from '@prisma/client';
 import { AppError, type LocalDateString, type OrgContext } from '@shared/kernel';
 import {
@@ -26,7 +25,6 @@ import type {
   Holiday,
   HolidayCalendar,
   OrganisationSettings,
-  WorkShift,
 } from '@modules/company/domain/company';
 import type { CompanyStructureRepository } from '@modules/company/repository/company.repository';
 import type {
@@ -39,6 +37,7 @@ import {
   fromUtcDate,
   fromUtcDateOrNull,
   mapPrismaConflictError,
+  minorToDecimalString,
   toJsonSafe,
   toNullableJsonSafe,
   toUtcDate,
@@ -122,28 +121,6 @@ function mapDesignation(row: PrismaDesignation): Designation {
   };
 }
 
-function mapWorkShift(row: PrismaWorkShift): WorkShift {
-  return {
-    id: row.id,
-    name: row.name,
-    code: row.code,
-    startTimeMinutes: row.startTimeMinutes,
-    endTimeMinutes: row.endTimeMinutes,
-    isOvernight: row.isOvernight,
-    breakMinutes: row.breakMinutes,
-    graceLateMinutes: row.graceLateMinutes,
-    halfDayThresholdMinutes: row.halfDayThresholdMinutes,
-    fullDayThresholdMinutes: row.fullDayThresholdMinutes,
-    overtimeEligible: row.overtimeEligible,
-    overtimeThresholdMinutes: row.overtimeThresholdMinutes,
-    weeklyOffDays: Array.isArray(row.weeklyOffDaysJson) ? (row.weeklyOffDaysJson as number[]) : [0],
-    isDefault: row.isDefault,
-    isActive: row.isActive,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  };
-}
-
 function mapHolidayCalendar(row: PrismaHolidayCalendar): HolidayCalendar {
   return {
     id: row.id,
@@ -178,7 +155,6 @@ function mapEmployee(row: PrismaEmployee): Employee {
     branchId: row.branchId,
     departmentId: row.departmentId,
     designationId: row.designationId,
-    defaultShiftId: row.defaultShiftId,
     managerId: row.managerId,
     employmentType: row.employmentType,
     status: row.status,
@@ -245,6 +221,18 @@ function mapEmployeeDocument(row: PrismaEmployeeDocument): EmployeeDocument {
 export class PrismaCompanyStructureRepository implements CompanyStructureRepository {
   private settingsCache: {
     readonly value: OrganisationSettings | null;
+    readonly expiresAtMs: number;
+  } | null = null;
+  private branchesCache: {
+    readonly value: readonly Branch[];
+    readonly expiresAtMs: number;
+  } | null = null;
+  private departmentsCache: {
+    readonly value: readonly Department[];
+    readonly expiresAtMs: number;
+  } | null = null;
+  private designationsCache: {
+    readonly value: readonly Designation[];
     readonly expiresAtMs: number;
   } | null = null;
   private static readonly SETTINGS_CACHE_TTL_MS = 10_000;
@@ -315,9 +303,18 @@ export class PrismaCompanyStructureRepository implements CompanyStructureReposit
   }
 
   async listBranches(_ctx: OrgContext): Promise<readonly Branch[]> {
+    const nowMs = Date.now();
+    if (this.branchesCache && nowMs < this.branchesCache.expiresAtMs) {
+      return this.branchesCache.value.map((b) => structuredClone(b));
+    }
     const db = this.uow.resolveExecutor();
     const rows = await db.branch.findMany({ orderBy: { createdAt: 'asc' } });
-    return rows.map(mapBranch);
+    const mapped = rows.map(mapBranch);
+    this.branchesCache = {
+      value: mapped.map((b) => structuredClone(b)),
+      expiresAtMs: nowMs + PrismaCompanyStructureRepository.SETTINGS_CACHE_TTL_MS,
+    };
+    return mapped;
   }
 
   async findBranchById(_ctx: OrgContext, branchId: string): Promise<Branch | null> {
@@ -328,6 +325,7 @@ export class PrismaCompanyStructureRepository implements CompanyStructureReposit
 
   async saveBranch(_ctx: OrgContext, branch: Branch, tx?: TransactionScope): Promise<void> {
     const db = this.uow.resolveExecutor(tx);
+    this.branchesCache = null;
     const payload = {
       name: branch.name,
       code: branch.code,
@@ -346,15 +344,25 @@ export class PrismaCompanyStructureRepository implements CompanyStructureReposit
         create: { id: branch.id, createdAt: branch.createdAt, ...payload },
         update: payload,
       });
+      this.branchesCache = null;
     } catch (error) {
       mapPrismaConflictError(error, `Branch code "${branch.code}" already exists.`);
     }
   }
 
   async listDepartments(_ctx: OrgContext): Promise<readonly Department[]> {
+    const nowMs = Date.now();
+    if (this.departmentsCache && nowMs < this.departmentsCache.expiresAtMs) {
+      return this.departmentsCache.value.map((d) => structuredClone(d));
+    }
     const db = this.uow.resolveExecutor();
     const rows = await db.department.findMany({ orderBy: { name: 'asc' } });
-    return rows.map(mapDepartment);
+    const mapped = rows.map(mapDepartment);
+    this.departmentsCache = {
+      value: mapped.map((d) => structuredClone(d)),
+      expiresAtMs: nowMs + PrismaCompanyStructureRepository.SETTINGS_CACHE_TTL_MS,
+    };
+    return mapped;
   }
 
   async findDepartmentById(_ctx: OrgContext, departmentId: string): Promise<Department | null> {
@@ -365,6 +373,7 @@ export class PrismaCompanyStructureRepository implements CompanyStructureReposit
 
   async saveDepartment(_ctx: OrgContext, dept: Department, tx?: TransactionScope): Promise<void> {
     const db = this.uow.resolveExecutor(tx);
+    this.departmentsCache = null;
     const payload = {
       name: dept.name,
       code: dept.code,
@@ -377,15 +386,25 @@ export class PrismaCompanyStructureRepository implements CompanyStructureReposit
         create: { id: dept.id, createdAt: dept.createdAt, ...payload },
         update: payload,
       });
+      this.departmentsCache = null;
     } catch (error) {
       mapPrismaConflictError(error, `Department code "${dept.code}" already exists.`);
     }
   }
 
   async listDesignations(_ctx: OrgContext): Promise<readonly Designation[]> {
+    const nowMs = Date.now();
+    if (this.designationsCache && nowMs < this.designationsCache.expiresAtMs) {
+      return this.designationsCache.value.map((d) => structuredClone(d));
+    }
     const db = this.uow.resolveExecutor();
     const rows = await db.designation.findMany({ orderBy: { title: 'asc' } });
-    return rows.map(mapDesignation);
+    const mapped = rows.map(mapDesignation);
+    this.designationsCache = {
+      value: mapped.map((d) => structuredClone(d)),
+      expiresAtMs: nowMs + PrismaCompanyStructureRepository.SETTINGS_CACHE_TTL_MS,
+    };
+    return mapped;
   }
 
   async findDesignationById(_ctx: OrgContext, designationId: string): Promise<Designation | null> {
@@ -396,6 +415,7 @@ export class PrismaCompanyStructureRepository implements CompanyStructureReposit
 
   async saveDesignation(_ctx: OrgContext, desig: Designation, tx?: TransactionScope): Promise<void> {
     const db = this.uow.resolveExecutor(tx);
+    this.designationsCache = null;
     const payload = {
       title: desig.title,
       code: desig.code,
@@ -408,56 +428,9 @@ export class PrismaCompanyStructureRepository implements CompanyStructureReposit
         create: { id: desig.id, createdAt: desig.createdAt, ...payload },
         update: payload,
       });
+      this.designationsCache = null;
     } catch (error) {
       mapPrismaConflictError(error, `Designation code "${desig.code}" already exists.`);
-    }
-  }
-
-  async listWorkShifts(_ctx: OrgContext): Promise<readonly WorkShift[]> {
-    const db = this.uow.resolveExecutor();
-    const rows = await db.workShift.findMany({ orderBy: { createdAt: 'asc' } });
-    return rows.map(mapWorkShift);
-  }
-
-  async findWorkShiftById(_ctx: OrgContext, shiftId: string): Promise<WorkShift | null> {
-    const db = this.uow.resolveExecutor();
-    const row = await db.workShift.findUnique({ where: { id: shiftId } });
-    return row ? mapWorkShift(row) : null;
-  }
-
-  async findDefaultWorkShift(_ctx: OrgContext): Promise<WorkShift | null> {
-    const db = this.uow.resolveExecutor();
-    const row = await db.workShift.findFirst({ where: { isDefault: true, isActive: true } });
-    return row ? mapWorkShift(row) : null;
-  }
-
-  async saveWorkShift(_ctx: OrgContext, shift: WorkShift, tx?: TransactionScope): Promise<void> {
-    const db = this.uow.resolveExecutor(tx);
-    const payload = {
-      name: shift.name,
-      code: shift.code,
-      startTimeMinutes: shift.startTimeMinutes,
-      endTimeMinutes: shift.endTimeMinutes,
-      isOvernight: shift.isOvernight,
-      breakMinutes: shift.breakMinutes,
-      graceLateMinutes: shift.graceLateMinutes,
-      halfDayThresholdMinutes: shift.halfDayThresholdMinutes,
-      fullDayThresholdMinutes: shift.fullDayThresholdMinutes,
-      overtimeEligible: shift.overtimeEligible,
-      overtimeThresholdMinutes: shift.overtimeThresholdMinutes,
-      weeklyOffDaysJson: toJsonSafe(shift.weeklyOffDays),
-      isDefault: shift.isDefault,
-      isActive: shift.isActive,
-      updatedAt: shift.updatedAt,
-    };
-    try {
-      await db.workShift.upsert({
-        where: { id: shift.id },
-        create: { id: shift.id, createdAt: shift.createdAt, ...payload },
-        update: payload,
-      });
-    } catch (error) {
-      mapPrismaConflictError(error, `Work shift code "${shift.code}" already exists.`);
     }
   }
 
@@ -641,7 +614,6 @@ export class PrismaEmployeeRepository implements EmployeeRepository {
       branchId: employee.branchId,
       departmentId: employee.departmentId,
       designationId: employee.designationId,
-      defaultShiftId: employee.defaultShiftId,
       managerId: employee.managerId,
       employmentType: employee.employmentType,
       status: employee.status,
@@ -782,6 +754,8 @@ export class PrismaEmployeeRepository implements EmployeeRepository {
           templateId: pkg.templateId,
           currency: pkg.currency,
           monthlyCtcMinor: pkg.monthlyCtcMinor,
+          monthlyCtcDecimal: minorToDecimalString(pkg.monthlyCtcMinor),
+          dailyRateDecimal: minorToDecimalString(pkg.monthlyCtcMinor / 30n),
           effectiveFrom: toUtcDate(pkg.effectiveFrom),
           effectiveTo: toUtcDateOrNull(pkg.effectiveTo),
           reason: pkg.reason ?? null,
@@ -794,6 +768,8 @@ export class PrismaEmployeeRepository implements EmployeeRepository {
           templateId: pkg.templateId,
           currency: pkg.currency,
           monthlyCtcMinor: pkg.monthlyCtcMinor,
+          monthlyCtcDecimal: minorToDecimalString(pkg.monthlyCtcMinor),
+          dailyRateDecimal: minorToDecimalString(pkg.monthlyCtcMinor / 30n),
           effectiveFrom: toUtcDate(pkg.effectiveFrom),
           effectiveTo: toUtcDateOrNull(pkg.effectiveTo),
           reason: pkg.reason ?? null,

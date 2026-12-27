@@ -32,6 +32,25 @@ export function toNullableJsonSafe(
   return toJsonSafe(value);
 }
 
+/** Convert integer minor units (paise/cents) into an exact 2-decimal string for PostgreSQL DECIMAL(14,2). */
+export function minorToDecimalString(minor: bigint | number): string {
+  const value = typeof minor === 'bigint' ? minor : BigInt(Math.round(minor));
+  const negative = value < 0n;
+  const abs = negative ? -value : value;
+  const whole = abs / 100n;
+  const frac = String(abs % 100n).padStart(2, '0');
+  return `${negative ? '-' : ''}${whole.toString()}.${frac}`;
+}
+
+/** Convert half-day count (e.g. 51 = 25.5 days) into an exact 2-decimal string for PostgreSQL DECIMAL(6,2). */
+export function halfDaysToDecimalString(halfDays: number): string {
+  const negative = halfDays < 0;
+  const abs = Math.abs(Math.round(halfDays));
+  const whole = Math.floor(abs / 2);
+  const frac = abs % 2 === 1 ? '50' : '00';
+  return `${negative ? '-' : ''}${whole}.${frac}`;
+}
+
 export function mapPrismaConflictError(error: unknown, fallbackMessage: string): never {
   if (error instanceof AppError) {
     throw error;

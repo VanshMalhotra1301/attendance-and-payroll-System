@@ -15,7 +15,6 @@ import {
   hasPermission,
   type Clock,
   type IdGenerator,
-  type LocalDateString,
   type OrgContext,
 } from '@shared/kernel';
 import {
@@ -26,12 +25,8 @@ import {
 } from '@shared/persistence';
 import type { AuditRecorder } from '@modules/audit/application/audit.service';
 import type { AttendanceRecord } from '@modules/attendance/domain/attendance';
-import {
-  evaluateCompleteAttendanceDay,
-  toLocalDateInTimezone,
-} from '@modules/attendance/domain/attendance-evaluator';
+import { toLocalDateInTimezone } from '@modules/attendance/domain/attendance-evaluator';
 import type { AttendanceRepository } from '@modules/attendance/repository/attendance.repository';
-import type { WorkShift } from '@modules/company/domain/company';
 import type { CompanyStructureRepository } from '@modules/company/repository/company.repository';
 import type { Employee } from '@modules/employee/domain/employee';
 import type { EmployeeRepository } from '@modules/employee/repository/employee.repository';
@@ -293,17 +288,18 @@ export class LeaveService {
     const startDate = asLocalDate(input.startDate);
     const endDate = asLocalDate(input.endDate);
 
-    const [shift, holidays] = await Promise.all([
-      this.resolveEmployeeShift(ctx, employee, startDate),
+    const [settings, holidays] = await Promise.all([
+      this.companyRepo.getOrganisationSettings(),
       this.companyRepo.listHolidaysInRange(ctx, startDate, endDate),
     ]);
 
+    const weeklyOffDays = settings?.weeklyOffDays ?? [0];
     const holidayDates = new Set(holidays.filter((h) => !h.isOptional).map((h) => h.holidayDate));
     const { workingDates, totalHalfDays } = calculateWorkingLeaveHalfDays({
       startDate,
       endDate,
       halfDayPortion: input.halfDayPortion,
-      weeklyOffDays: shift.weeklyOffDays,
+      weeklyOffDays,
       holidayDates,
     });
 
@@ -468,25 +464,22 @@ export class LeaveService {
       throw new AppError('CONFLICT', `Leave request is already ${req.status}.`);
     }
 
-    const [employee, leaveType, shift, holidays] = await Promise.all([
+    const [employee, leaveType, settings, holidays] = await Promise.all([
       this.employeeRepo.findById(ctx, req.employeeId),
       this.leaveRepo.findLeaveTypeById(ctx, req.leaveTypeId),
-      (async () => {
-        const e = await this.employeeRepo.findById(ctx, req.employeeId);
-        return e ? this.resolveEmployeeShift(ctx, e, req.startDate) : null;
-      })(),
+      this.companyRepo.getOrganisationSettings(),
       this.companyRepo.listHolidaysInRange(ctx, req.startDate, req.endDate),
     ]);
     if (!employee) throw new AppError('NOT_FOUND', 'Employee not found.');
     if (!leaveType) throw new AppError('NOT_FOUND', 'Leave type not found.');
-    if (!shift) throw new AppError('NOT_FOUND', 'Work shift not found.');
 
+    const weeklyOffDays = settings?.weeklyOffDays ?? [0];
     const holidayDates = new Set(holidays.filter((h) => !h.isOptional).map((h) => h.holidayDate));
     const { workingDates } = calculateWorkingLeaveHalfDays({
       startDate: req.startDate,
       endDate: req.endDate,
       halfDayPortion: req.halfDayPortion,
-      weeklyOffDays: shift.weeklyOffDays,
+      weeklyOffDays,
       holidayDates,
     });
 
@@ -543,21 +536,14 @@ export class LeaveService {
             date,
           );
           const isHalfDay = req.halfDayPortion !== 'NONE';
-          const status = isHalfDay ? 'HALF_DAY' : 'ON_LEAVE';
+          const status = isHalfDay ? 'HALF_DAY' : 'LEAVE';
           const rec: AttendanceRecord = {
             id: existingAtt?.id ?? this.ids.nextId(),
             employeeId: employee.id,
             attendanceDate: date,
-            shiftId: existingAtt?.shiftId ?? shift.id,
             status,
             firstCheckInUtc: isHalfDay ? (existingAtt?.firstCheckInUtc ?? null) : null,
             lastCheckOutUtc: isHalfDay ? (existingAtt?.lastCheckOutUtc ?? null) : null,
-            workedMinutes: isHalfDay
-              ? (existingAtt?.workedMinutes ?? Math.floor(shift.fullDayThresholdMinutes / 2))
-              : 0,
-            breakMinutes: 0,
-            lateMinutes: 0,
-            overtimeMinutes: 0,
             isRegularized: existingAtt?.isRegularized ?? false,
             regularizationId: existingAtt?.regularizationId ?? null,
             leaveRequestId: req.id,
@@ -637,25 +623,23 @@ export class LeaveService {
       );
     }
 
-    const [employee, leaveType, shift, holidays] = await Promise.all([
+    const [employee, leaveType, settings, holidays] = await Promise.all([
       this.employeeRepo.findById(ctx, req.employeeId),
       this.leaveRepo.findLeaveTypeById(ctx, req.leaveTypeId),
-      (async () => {
-        const e = await this.employeeRepo.findById(ctx, req.employeeId);
-        return e ? this.resolveEmployeeShift(ctx, e, req.startDate) : null;
-      })(),
+      this.companyRepo.getOrganisationSettings(),
       this.companyRepo.listHolidaysInRange(ctx, req.startDate, req.endDate),
     ]);
-    if (!employee || !leaveType || !shift) {
+    if (!employee || !leaveType) {
       throw new AppError('NOT_FOUND', 'Associated leave metadata not found.');
     }
 
+    const weeklyOffDays = settings?.weeklyOffDays ?? [0];
     const holidayDates = new Set(holidays.filter((h) => !h.isOptional).map((h) => h.holidayDate));
     const { workingDates } = calculateWorkingLeaveHalfDays({
       startDate: req.startDate,
       endDate: req.endDate,
       halfDayPortion: req.halfDayPortion,
-      weeklyOffDays: shift.weeklyOffDays,
+      weeklyOffDays,
       holidayDates,
     });
 
@@ -704,26 +688,14 @@ export class LeaveService {
       }
 
       if (req.status === 'APPROVED') {
-        const settings = await this.companyRepo.getOrganisationSettings();
-        const timeZone = settings?.timezone ?? ctx.orgTimezone;
         for (const date of workingDates) {
           const att = await this.attendanceRepo.findRecordByEmployeeDate(ctx, employee.id, date);
           if (att && att.leaveRequestId === req.id) {
-            const evaluated = evaluateCompleteAttendanceDay({
-              attendanceDate: date,
-              firstCheckInUtc: att.firstCheckInUtc,
-              lastCheckOutUtc: att.lastCheckOutUtc,
-              shift,
-              timeZone,
-            });
             await this.attendanceRepo.saveRecord(
               ctx,
               {
                 ...att,
-                status: evaluated.status,
-                workedMinutes: evaluated.workedMinutes,
-                lateMinutes: evaluated.lateMinutes,
-                overtimeMinutes: evaluated.overtimeMinutes,
+                status: att.firstCheckInUtc ? 'PRESENT' : 'ABSENT',
                 leaveRequestId: null,
                 notes: 'Reverted after leave cancellation',
                 version: att.version + 1,
@@ -755,27 +727,6 @@ export class LeaveService {
     });
 
     return this.toRequestDto(cancelled, employee, leaveType);
-  }
-
-  private async resolveEmployeeShift(
-    ctx: OrgContext,
-    employee: Employee,
-    refDate: LocalDateString,
-  ): Promise<WorkShift> {
-    const assignment = await this.attendanceRepo.findActiveShiftAssignment(ctx, employee.id, refDate);
-    if (assignment) {
-      const s = await this.companyRepo.findWorkShiftById(ctx, assignment.shiftId);
-      if (s) return s;
-    }
-    if (employee.defaultShiftId) {
-      const s = await this.companyRepo.findWorkShiftById(ctx, employee.defaultShiftId);
-      if (s) return s;
-    }
-    const def = await this.companyRepo.findDefaultWorkShift(ctx);
-    if (def) return def;
-    const all = await this.companyRepo.listWorkShifts(ctx);
-    if (all[0]) return all[0];
-    throw new AppError('VALIDATION_ERROR', 'No active work shift configured.');
   }
 
   private toLeaveTypeDto(lt: LeaveType): LeaveTypeDto {

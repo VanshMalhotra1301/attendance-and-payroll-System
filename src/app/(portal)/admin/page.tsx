@@ -44,7 +44,6 @@ export default async function AdminDashboardPage() {
         branches={data.branches}
         departments={data.departments}
         designations={data.designations}
-        shifts={data.shifts}
         employees={data.employees}
         allEmployees={data.allEmployees}
         employeesPagination={data.employeesPagination}

@@ -49,7 +49,6 @@ export interface Employee {
   readonly branchId: string;
   readonly departmentId: string | null;
   readonly designationId: string | null;
-  readonly defaultShiftId: string;
   readonly managerId: string | null;
   readonly employmentType: EmploymentType;
   readonly status: EmployeeStatus;

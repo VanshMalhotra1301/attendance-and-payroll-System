@@ -7,7 +7,6 @@ import type {
   Holiday,
   HolidayCalendar,
   OrganisationSettings,
-  WorkShift,
 } from '../domain/company';
 
 export interface CompanyStructureRepository {
@@ -29,11 +28,6 @@ export interface CompanyStructureRepository {
   listDesignations(ctx: OrgContext): Promise<readonly Designation[]>;
   findDesignationById(ctx: OrgContext, designationId: string): Promise<Designation | null>;
   saveDesignation(ctx: OrgContext, designation: Designation, tx?: TransactionScope): Promise<void>;
-
-  listWorkShifts(ctx: OrgContext): Promise<readonly WorkShift[]>;
-  findWorkShiftById(ctx: OrgContext, shiftId: string): Promise<WorkShift | null>;
-  findDefaultWorkShift(ctx: OrgContext): Promise<WorkShift | null>;
-  saveWorkShift(ctx: OrgContext, shift: WorkShift, tx?: TransactionScope): Promise<void>;
 
   listHolidayCalendars(ctx: OrgContext, year?: number): Promise<readonly HolidayCalendar[]>;
   saveHolidayCalendar(ctx: OrgContext, calendar: HolidayCalendar, tx?: TransactionScope): Promise<void>;

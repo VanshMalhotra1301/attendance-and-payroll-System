@@ -47,11 +47,17 @@ export function PayslipViewerDialog({ payslip, onClose }: PayslipViewerDialogPro
   const lines = Array.isArray(snap.lineItems) ? (snap.lineItems as SnapshotLineItem[]) : [];
   const earnings = lines.filter((l) => l.category === 'EARNING');
   const deductions = lines.filter((l) => l.category === 'DEDUCTION');
+  const monthlySalaryMinor =
+    typeof snap.monthlySalaryMinor === 'number' ? snap.monthlySalaryMinor : null;
+  const dailySalaryMinor =
+    typeof snap.dailySalaryMinor === 'number' ? snap.dailySalaryMinor : null;
+  const presentDays = typeof snap.presentDays === 'number' ? snap.presentDays : null;
+  const halfDays = typeof snap.halfDays === 'number' ? snap.halfDays : 0;
+  const absentDays = typeof snap.absentDays === 'number' ? snap.absentDays : 0;
   const payableDays =
     typeof snap.payableDaysHalf === 'number' ? snap.payableDaysHalf / 2 : null;
   const lopDays = typeof snap.lopDaysHalf === 'number' ? snap.lopDaysHalf / 2 : null;
-  const divisorDays = typeof snap.divisorDays === 'number' ? snap.divisorDays : null;
-  const overtimeMins = typeof snap.overtimeMinutes === 'number' ? snap.overtimeMinutes : 0;
+  const divisorDays = typeof snap.divisorDays === 'number' ? snap.divisorDays : 30;
 
   return (
     <Dialog open={Boolean(payslip)} onOpenChange={(open) => !open && onClose()}>
@@ -61,8 +67,8 @@ export function PayslipViewerDialog({ payslip, onClose }: PayslipViewerDialogPro
             <div>
               <DialogTitle>Salary Slip · {payslip.payslipNumber}</DialogTitle>
               <DialogDescription>
-                {String(snap.companyName ?? '')} · Period {payslip.year}-
-                {String(payslip.month).padStart(2, '0')} · Frozen Snapshot
+                {String(snap.companyName ?? 'Bhawani Auto Parts')} · Period {payslip.year}-
+                {String(payslip.month).padStart(2, '0')} · Fixed 30-Day Payroll Snapshot
               </DialogDescription>
             </div>
             {payslip.paymentStatus && (
@@ -84,7 +90,7 @@ export function PayslipViewerDialog({ payslip, onClose }: PayslipViewerDialogPro
         <div className="space-y-4 text-xs">
           <div className="grid gap-2 rounded-md border bg-muted/30 p-3 sm:grid-cols-2">
             <div>
-              <div className="text-muted-foreground">Employee</div>
+              <div className="text-muted-foreground">Employee &amp; Salary Rate</div>
               <div className="font-semibold">
                 {payslip.employeeName ?? String(snap.employeeName ?? 'Employee')}{' '}
                 {payslip.employeeCode ? `(${payslip.employeeCode})` : ''}
@@ -92,15 +98,21 @@ export function PayslipViewerDialog({ payslip, onClose }: PayslipViewerDialogPro
               <div className="text-muted-foreground">
                 {String(snap.designationTitle ?? 'Staff')} · {String(snap.departmentName ?? 'General')}
               </div>
+              {monthlySalaryMinor !== null && dailySalaryMinor !== null && (
+                <div className="mt-1 tabular-nums text-foreground">
+                  Fixed: {formatMoneyMinorClient(monthlySalaryMinor, payslip.currency)} · Daily (/30):{' '}
+                  {formatMoneyMinorClient(dailySalaryMinor, payslip.currency)}
+                </div>
+              )}
             </div>
             <div>
-              <div className="text-muted-foreground">Attendance &amp; Policy</div>
+              <div className="text-muted-foreground">Day-Wise Attendance &amp; Policy</div>
               <div className="font-medium tabular-nums">
-                Payable: {payableDays ?? '-'}d · LOP: {lopDays ?? 0}d · OT: {overtimeMins}m
+                {presentDays !== null ? `Present: ${presentDays}d · Half: ${halfDays} · Abs: ${absentDays} · ` : ''}
+                Payable: {payableDays ?? '-'}d · LOP: {lopDays ?? 0}d
               </div>
               <div className="text-muted-foreground tabular-nums">
-                Divisor: {divisorDays ? `${divisorDays} days` : 'Policy Default'} · Issued{' '}
-                {payslip.issuedAt.slice(0, 10)}
+                Divisor: Fixed {divisorDays} days · Issued {payslip.issuedAt.slice(0, 10)}
               </div>
             </div>
           </div>

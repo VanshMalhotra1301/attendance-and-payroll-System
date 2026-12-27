@@ -33,8 +33,6 @@ const REPORT_SLUG_TO_TYPE: Record<string, ReportType> = {
   'salary-payments': 'SALARY_PAYMENTS',
   advances: 'ADVANCES',
   'leave-summary': 'LEAVE_SUMMARY',
-  'late-arrivals': 'LATE_ARRIVALS',
-  overtime: 'OVERTIME',
   'salary-history': 'SALARY_HISTORY',
 };
 
@@ -61,41 +59,14 @@ export async function getAdminDashboardData() {
     'payroll:read_all',
   ]);
 
+  // Fetch all independent workspace resources in a single parallel wave (zero sequential waterfall).
   const [
     settings,
     structure,
-    shifts,
     holidays,
-    empPage,
     allEmpPage,
     leaveTypes,
     analytics,
-  ] = await Promise.all([
-    container.services.company.getSettings(ctx),
-    container.services.company.listStructure(ctx),
-    container.services.company.listShifts(ctx),
-    container.services.company.listHolidays(ctx),
-    canReadEmployees
-      ? container.services.employee.listEmployees(
-          ctx,
-          { includeArchived: false },
-          { page: 1, pageSize: 10, sortBy: 'employeeCode', sortOrder: 'asc' },
-        )
-      : Promise.resolve({ items: [], totalItems: 0, page: 1, pageSize: 10, totalPages: 1 }),
-    canReadEmployees
-      ? container.services.employee.listEmployees(
-          ctx,
-          { includeArchived: true },
-          { page: 1, pageSize: 200, sortBy: 'employeeCode', sortOrder: 'asc' },
-        )
-      : Promise.resolve({ items: [], totalItems: 0, page: 1, pageSize: 200, totalPages: 1 }),
-    container.services.leave.listLeaveTypes(ctx),
-    canViewAnalytics
-      ? container.services.reporting.getAdminAnalytics(ctx)
-      : Promise.resolve(null),
-  ]);
-
-  const [
     attPage,
     regList,
     leaveReqPage,
@@ -107,6 +78,20 @@ export async function getAdminDashboardData() {
     salaryPayments,
     logsPage,
   ] = await Promise.all([
+    container.services.company.getSettings(ctx),
+    container.services.company.listStructure(ctx),
+    container.services.company.listHolidays(ctx),
+    canReadEmployees
+      ? container.services.employee.listEmployees(
+          ctx,
+          { includeArchived: true },
+          { page: 1, pageSize: 200, sortBy: 'employeeCode', sortOrder: 'asc' },
+        )
+      : Promise.resolve({ items: [], totalItems: 0, page: 1, pageSize: 200, totalPages: 1 }),
+    container.services.leave.listLeaveTypes(ctx),
+    canViewAnalytics
+      ? container.services.reporting.getAdminAnalytics(ctx)
+      : Promise.resolve(null),
     canReadAttendance
       ? container.services.attendance.listRecords(ctx, {}, { page: 1, pageSize: 50 })
       : Promise.resolve({ items: [] as AttendanceRecordDto[] }),
@@ -139,6 +124,22 @@ export async function getAdminDashboardData() {
       : Promise.resolve({ items: [] as ActivityLogDto[] }),
   ]);
 
+  const nonArchivedEmps = allEmpPage.items.filter((e) => !e.archivedAt);
+  const empPage =
+    allEmpPage.totalItems <= 200
+      ? {
+          items: nonArchivedEmps.slice(0, 10),
+          page: 1,
+          pageSize: 10,
+          totalItems: nonArchivedEmps.length,
+          totalPages: Math.max(1, Math.ceil(nonArchivedEmps.length / 10)),
+        }
+      : await container.services.employee.listEmployees(
+          ctx,
+          { includeArchived: false },
+          { page: 1, pageSize: 10, sortBy: 'employeeCode', sortOrder: 'asc' },
+        );
+
   const formattedRuns = runPage.items.map((r) => ({
     ...r,
     totalGrossFormatted: formatMoneyFromMinor(r.totalGrossMinor, settings.currency),
@@ -157,7 +158,6 @@ export async function getAdminDashboardData() {
     branches: structure.branches,
     departments: structure.departments,
     designations: structure.designations,
-    shifts,
     holidays: holidays.holidays,
     employees: empPage.items,
     allEmployees: allEmpPage.items,
@@ -205,7 +205,7 @@ export async function getAdminReportsPageData(reportTypeParam?: string) {
 
   const resolvedType: ReportType =
     REPORT_SLUG_TO_TYPE[normalizedSlug] ??
-    (['DAILY_MONTHLY_ATTENDANCE', 'EMPLOYEE_ATTENDANCE', 'EMPLOYEE_DIRECTORY', 'MONTHLY_PAYROLL', 'SALARY_PAYMENTS', 'ADVANCES', 'LEAVE_SUMMARY', 'LATE_ARRIVALS', 'OVERTIME', 'SALARY_HISTORY'].includes(
+    (['DAILY_MONTHLY_ATTENDANCE', 'EMPLOYEE_ATTENDANCE', 'EMPLOYEE_DIRECTORY', 'MONTHLY_PAYROLL', 'SALARY_PAYMENTS', 'ADVANCES', 'LEAVE_SUMMARY', 'SALARY_HISTORY'].includes(
       normalizedSlug.toUpperCase(),
     )
       ? (normalizedSlug.toUpperCase() as ReportType)
@@ -254,11 +254,10 @@ export async function getEmployeeProfileAdminData(employeeId: string) {
   const canReadAudit = hasPermission(ctx, 'audit:read');
 
   const container = getContainer();
-  const [settings, structure, shifts, employee, salaryHistory, documents, logsPage] =
+  const [settings, structure, employee, salaryHistory, documents, logsPage] =
     await Promise.all([
       container.services.company.getSettings(ctx),
       container.services.company.listStructure(ctx),
-      container.services.company.listShifts(ctx),
       container.services.employee.getEmployeeById(ctx, employeeId),
       canReadSalary
         ? container.services.employee.listSalaryHistory(ctx, employeeId)
@@ -281,7 +280,6 @@ export async function getEmployeeProfileAdminData(employeeId: string) {
     branches: structure.branches,
     departments: structure.departments,
     designations: structure.designations,
-    shifts,
     logs: logsPage.items.filter(
       (l) => l.entityId === employeeId || l.entityType === 'Employee' || l.entityType === 'EmployeeDocument',
     ),
@@ -412,7 +410,6 @@ export async function getEmployeeDashboardData() {
       advances: [],
       bonusItems: [],
       notifications,
-      shifts: [],
     };
   }
 
@@ -430,7 +427,6 @@ export async function getEmployeeDashboardData() {
     salaryPayments,
     advancesPage,
     notifications,
-    shifts,
   ] = await Promise.all([
     container.services.employee.getSelfProfile(ctx),
     container.services.employee.listSalaryHistory(ctx, ctx.employeeId),
@@ -453,7 +449,6 @@ export async function getEmployeeDashboardData() {
     container.services.payroll.listSalaryPayments(ctx, { employeeId: ctx.employeeId }),
     container.services.payroll.listAdvances(ctx, { page: 1, pageSize: 20 }, ctx.employeeId),
     container.services.notification.listMyNotifications(ctx, {}),
-    container.services.company.listShifts(ctx),
   ]);
 
   const bonusItems = payslipsPage.items.slice(0, 12).flatMap((detail) => {
@@ -503,6 +498,5 @@ export async function getEmployeeDashboardData() {
     advances: formattedAdvances,
     bonusItems,
     notifications,
-    shifts,
   };
 }

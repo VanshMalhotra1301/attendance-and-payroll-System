@@ -372,16 +372,22 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       }),
     );
     expect([200, 201]).toContain(unlockedPunch.status);
+    const firstPunchJson = (await unlockedPunch.json()) as { data: { id: string; status: string } };
 
-    // Duplicate check-in prevented on same day
-    const duplicatePunch = await attendancePunchPost(
+    // Multiple check-ins on the same calendar date update the single attendance record instead of duplicating days
+    const secondPunchSameDay = await attendancePunchPost(
       new Request('http://localhost/api/v1/attendance/punch', {
         method: 'POST',
         headers: { 'content-type': 'application/json', cookie: newCookieHeader },
         body: JSON.stringify({ punchType: 'CHECK_IN' }),
       }),
     );
-    expect(duplicatePunch.status).toBe(409);
+    expect([200, 201]).toContain(secondPunchSameDay.status);
+    const secondPunchJson = (await secondPunchSameDay.json()) as {
+      data: { id: string; status: string };
+    };
+    expect(secondPunchJson.data.id).toBe(firstPunchJson.data.id);
+    expect(secondPunchJson.data.status).toBe('PRESENT');
   });
 
   it('uses single-join session lookup, batched payroll queries (no N+1 loops), duplicate/idempotency guards, and private binary cache headers', async () => {

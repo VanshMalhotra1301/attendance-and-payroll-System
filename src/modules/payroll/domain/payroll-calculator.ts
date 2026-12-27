@@ -10,38 +10,26 @@ import type {
   EmployeeAdvance,
   PayrollEntryLineItem,
   PayrollPolicy,
-  ProrationBasis,
   RoundingMode,
   SalaryComponent,
   SalaryComponentCategory,
 } from './payroll';
 
+/** Bhawani Auto Parts fixed 30-day salary divisor (30 days = 60 half-days). */
+export const FIXED_DIVISOR_DAYS = 30;
+export const FIXED_DIVISOR_HALF_DAYS = 60;
+
 export interface ParsedPayrollPolicyConfig {
-  readonly customDivisorDays: number | null;
   readonly unmarkedDaysAsPresent: boolean;
-  readonly dailyWorkHours: number;
 }
 
 export function extractPolicyConfig(policy: PayrollPolicy): ParsedPayrollPolicyConfig {
   const raw = policy.statutoryConfigJson ?? {};
-  const customDivisorDays =
-    typeof raw.customDivisorDays === 'number' &&
-    Number.isInteger(raw.customDivisorDays) &&
-    raw.customDivisorDays >= 15 &&
-    raw.customDivisorDays <= 31
-      ? raw.customDivisorDays
-      : null;
   const unmarkedDaysAsPresent =
-    typeof raw.unmarkedDaysAsPresent === 'boolean' ? raw.unmarkedDaysAsPresent : true;
-  const dailyWorkHours =
-    typeof raw.dailyWorkHours === 'number' && raw.dailyWorkHours >= 4 && raw.dailyWorkHours <= 16
-      ? Math.round(raw.dailyWorkHours)
-      : 8;
+    typeof raw.unmarkedDaysAsPresent === 'boolean' ? raw.unmarkedDaysAsPresent : false;
 
   return {
-    customDivisorDays,
     unmarkedDaysAsPresent,
-    dailyWorkHours,
   };
 }
 
@@ -78,8 +66,7 @@ export function roundScaledBigInt(
   denominator: bigint,
   mode: RoundingMode,
 ): bigint {
-  if (denominator <= 0n) return 0n;
-  if (numerator === 0n) return 0n;
+  if (denominator <= 0n || numerator === 0n) return 0n;
 
   const negative = numerator < 0n;
   const absNum = negative ? -numerator : numerator;
@@ -112,28 +99,6 @@ export function roundScaledBigInt(
   return negative ? -absResult : absResult;
 }
 
-export function resolveDivisorHalfDays(params: {
-  periodDates: readonly LocalDateString[];
-  prorationBasis: ProrationBasis;
-  customDivisorDays: number | null;
-  weeklyOffDays: readonly number[];
-  holidayDates: ReadonlySet<string>;
-}): number {
-  if (params.customDivisorDays !== null && params.customDivisorDays > 0) {
-    return params.customDivisorDays * 2;
-  }
-  if (params.prorationBasis === 'FIXED_30_DAYS') {
-    return 60;
-  }
-  if (params.prorationBasis === 'CALENDAR_DAYS') {
-    return params.periodDates.length * 2;
-  }
-  const scheduled = params.periodDates.filter(
-    (d) => !params.holidayDates.has(d) && !params.weeklyOffDays.includes(getLocalDateDayOfWeek(d)),
-  ).length;
-  return Math.max(2, scheduled * 2);
-}
-
 export interface PayrollAttendanceBreakdown {
   readonly periodCalendarDaysHalf: number;
   readonly divisorDaysHalf: number;
@@ -141,25 +106,29 @@ export interface PayrollAttendanceBreakdown {
   readonly payableDaysHalf: number;
   readonly lopDaysHalf: number;
   readonly presentDays: number;
-  readonly lateDays: number;
-  readonly halfDayUnpaidCount: number;
-  readonly halfDayPaidLeaveCount: number;
-  readonly paidLeaveDays: number;
-  readonly unpaidLeaveDays: number;
+  readonly halfDays: number;
   readonly absentDays: number;
-  readonly holidaysCount: number;
+  readonly paidLeaveDaysHalf: number;
+  readonly unpaidLeaveDaysHalf: number;
+  readonly holidayDays: number;
   readonly weeklyOffsCount: number;
-  readonly latePenaltyHalfDays: number;
-  readonly overtimeMinutes: number;
-  readonly absentAndUnpaidLeaveHalf: number;
 }
 
+/**
+ * Day-wise attendance aggregation for Bhawani Auto Parts Fixed-30-Day payroll.
+ * - PRESENT: +1.0 payable day
+ * - HALF_DAY: +0.5 payable days
+ * - ABSENT: 0 payable days
+ * - LEAVE: Paid leave adds payable day(s) when countPaidLeaveAsPayable=true; Unpaid leave adds 0
+ * - HOLIDAY: Adds payable day(s) ONLY when policy.countHolidaysAsPayable=true
+ */
 export function summarizeAttendanceForPayroll(params: {
   periodDates: readonly LocalDateString[];
   joiningDate: LocalDateString;
   terminationDate: LocalDateString | null;
   records: readonly AttendanceRecord[];
   paidLeaveRequestIds: ReadonlySet<string>;
+  leaveHalfDayRequestIds?: ReadonlySet<string>;
   weeklyOffDays: readonly number[];
   holidayDates: ReadonlySet<string>;
   policy: PayrollPolicy;
@@ -167,25 +136,15 @@ export function summarizeAttendanceForPayroll(params: {
   const options = extractPolicyConfig(params.policy);
   const recordByDate = new Map(params.records.map((r) => [r.attendanceDate, r]));
 
-  const divisorDaysHalf = resolveDivisorHalfDays({
-    periodDates: params.periodDates,
-    prorationBasis: params.policy.prorationBasis,
-    customDivisorDays: options.customDivisorDays,
-    weeklyOffDays: params.weeklyOffDays,
-    holidayDates: params.holidayDates,
-  });
-
   let employedDaysHalf = 0;
   let presentDays = 0;
-  let lateDays = 0;
-  let halfDayUnpaidCount = 0;
-  let halfDayPaidLeaveCount = 0;
-  let paidLeaveDays = 0;
-  let unpaidLeaveDays = 0;
+  let halfDays = 0;
   let absentDays = 0;
-  let holidaysCount = 0;
+  let paidLeaveDaysHalf = 0;
+  let unpaidLeaveDaysHalf = 0;
+  let holidayDays = 0;
   let weeklyOffsCount = 0;
-  let overtimeMinutes = 0;
+  let payableDaysHalf = 0;
 
   for (const date of params.periodDates) {
     const isEmployed =
@@ -200,78 +159,76 @@ export function summarizeAttendanceForPayroll(params: {
     const rec = recordByDate.get(date);
 
     if (rec) {
-      overtimeMinutes += Math.max(0, rec.overtimeMinutes);
       switch (rec.status) {
         case 'PRESENT':
           presentDays++;
-          break;
-        case 'LATE':
-          lateDays++;
+          payableDaysHalf += 2;
           break;
         case 'HALF_DAY':
-          if (rec.leaveRequestId && params.paidLeaveRequestIds.has(rec.leaveRequestId)) {
-            halfDayPaidLeaveCount++;
+          halfDays++;
+          payableDaysHalf += 1;
+          break;
+        case 'LEAVE': {
+          const isHalfLeave = Boolean(
+            rec.leaveRequestId && params.leaveHalfDayRequestIds?.has(rec.leaveRequestId),
+          );
+          const leaveHalfWeight = isHalfLeave ? 1 : 2;
+          const isPaid = Boolean(
+            rec.leaveRequestId && params.paidLeaveRequestIds.has(rec.leaveRequestId),
+          );
+          if (isPaid) {
+            paidLeaveDaysHalf += leaveHalfWeight;
+            if (params.policy.countPaidLeaveAsPayable) {
+              payableDaysHalf += leaveHalfWeight;
+            }
           } else {
-            halfDayUnpaidCount++;
+            unpaidLeaveDaysHalf += leaveHalfWeight;
           }
           break;
-        case 'ON_LEAVE':
-          if (rec.leaveRequestId && params.paidLeaveRequestIds.has(rec.leaveRequestId)) {
-            paidLeaveDays++;
-          } else {
-            unpaidLeaveDays++;
-          }
-          break;
+        }
         case 'HOLIDAY':
-          holidaysCount++;
-          break;
-        case 'WEEKLY_OFF':
-          weeklyOffsCount++;
+          holidayDays++;
+          if (params.policy.countHolidaysAsPayable) {
+            payableDaysHalf += 2;
+          }
           break;
         case 'ABSENT':
-        case 'MISSED_PUNCH':
           absentDays++;
           break;
       }
     } else if (isHoliday) {
-      holidaysCount++;
+      holidayDays++;
+      if (params.policy.countHolidaysAsPayable) {
+        payableDaysHalf += 2;
+      }
     } else if (isWeeklyOff) {
       weeklyOffsCount++;
-    } else if (!options.unmarkedDaysAsPresent) {
-      absentDays++;
-    } else {
+      if (params.policy.countWeeklyOffsAsPayable) {
+        payableDaysHalf += 2;
+      }
+    } else if (options.unmarkedDaysAsPresent) {
       presentDays++;
+      payableDaysHalf += 2;
+    } else {
+      absentDays++;
     }
   }
 
-  const latePenaltyHalfDays =
-    params.policy.lateGracePenaltyEnabled && params.policy.lateCountPerHalfDay > 0
-      ? Math.floor(lateDays / params.policy.lateCountPerHalfDay)
-      : 0;
-
-  const absentAndUnpaidLeaveHalf = (absentDays + unpaidLeaveDays) * 2;
-  const rawLopHalf = absentAndUnpaidLeaveHalf + halfDayUnpaidCount + latePenaltyHalfDays;
-  const lopDaysHalf = Math.min(employedDaysHalf, rawLopHalf);
-  const payableDaysHalf = Math.max(0, employedDaysHalf - lopDaysHalf);
+  const lopDaysHalf = Math.max(0, FIXED_DIVISOR_HALF_DAYS - payableDaysHalf);
 
   return {
     periodCalendarDaysHalf: params.periodDates.length * 2,
-    divisorDaysHalf,
+    divisorDaysHalf: FIXED_DIVISOR_HALF_DAYS,
     employedDaysHalf,
     payableDaysHalf,
     lopDaysHalf,
     presentDays,
-    lateDays,
-    halfDayUnpaidCount,
-    halfDayPaidLeaveCount,
-    paidLeaveDays,
-    unpaidLeaveDays,
+    halfDays,
     absentDays,
-    holidaysCount,
+    paidLeaveDaysHalf,
+    unpaidLeaveDaysHalf,
+    holidayDays,
     weeklyOffsCount,
-    latePenaltyHalfDays,
-    overtimeMinutes,
-    absentAndUnpaidLeaveHalf,
   };
 }
 
@@ -290,15 +247,24 @@ export interface ManualAdjustmentInput {
 
 export interface CalculatedEntryResult {
   readonly salaryPackageId: string | null;
+  readonly monthlySalaryMinor: bigint;
+  readonly dailySalaryMinor: bigint;
   readonly periodDaysHalf: number;
+  readonly presentDays: number;
+  readonly halfDays: number;
+  readonly absentDays: number;
+  readonly paidLeaveDaysHalf: number;
+  readonly unpaidLeaveDaysHalf: number;
+  readonly holidayDays: number;
   readonly payableDaysHalf: number;
   readonly lopDaysHalf: number;
-  readonly overtimeMinutes: number;
-  readonly monthlyConfiguredEarningsMinor: bigint;
+  readonly attendanceSalaryMinor: bigint;
+  readonly bonusMinor: bigint;
   readonly grossEarningsMinor: bigint;
   readonly totalDeductionsMinor: bigint;
   readonly employerContribMinor: bigint;
   readonly advanceDeductedMinor: bigint;
+  readonly otherDeductionsMinor: bigint;
   readonly netPayMinor: bigint;
   readonly lineItems: readonly PayrollEntryLineItem[];
   readonly advancePlans: readonly AdvanceDeductionPlan[];
@@ -306,6 +272,13 @@ export interface CalculatedEntryResult {
   readonly attendanceSummary: PayrollAttendanceBreakdown;
 }
 
+/**
+ * Bhawani Auto Parts Fixed 30-Day Salary Formula:
+ * - Daily Salary = Monthly Fixed Salary / 30 (regardless of 28, 29, 30, or 31 days in month)
+ * - Attendance-Based Earnings = (Monthly Fixed Salary * Payable Attendance Days) / 30
+ * - Gross Earnings = Attendance-Based Earnings + Bonus / Separately Authorized Overtime
+ * - Net Payable = Gross Earnings - Advances Recovered - Other Deductions
+ */
 export function calculateEmployeePayrollEntry(params: {
   payrollEntryId: string;
   employee: Employee;
@@ -318,45 +291,41 @@ export function calculateEmployeePayrollEntry(params: {
   manualAdjustments?: readonly ManualAdjustmentInput[];
   generateId: () => string;
 }): CalculatedEntryResult {
-  const options = extractPolicyConfig(params.policy);
   const warnings: string[] = [];
   const earningItems: PayrollEntryLineItem[] = [];
   const deductionItems: PayrollEntryLineItem[] = [];
   const employerItems: PayrollEntryLineItem[] = [];
 
   if (!params.salaryPackage) {
-    warnings.push('No active salary package configured; gross base earnings defaulted to 0.');
+    warnings.push('No active salary package configured; monthly salary defaulted to 0.');
   }
 
-  // 1) Resolve monthly package earnings & package deductions independently
   let monthlyBasicMinor = 0n;
-  let monthlyPackageGrossMinor = 0n;
+  let monthlyPackageEarningsMinor = 0n;
 
   interface ResolvedPkgItem {
     componentId: string;
     code: string;
     name: string;
     category: SalaryComponentCategory;
-    isProrated: boolean;
     monthlyAmountMinor: bigint;
   }
-  const resolvedPkgItems: ResolvedPkgItem[] = [];
+  const resolvedEarnings: ResolvedPkgItem[] = [];
+  const resolvedDeductionsAndContribs: ResolvedPkgItem[] = [];
 
   if (params.salaryPackage) {
     const items = params.salaryPackage.items;
     if (items.length === 0) {
       monthlyBasicMinor = params.salaryPackage.monthlyCtcMinor;
-      monthlyPackageGrossMinor = params.salaryPackage.monthlyCtcMinor;
-      resolvedPkgItems.push({
+      monthlyPackageEarningsMinor = params.salaryPackage.monthlyCtcMinor;
+      resolvedEarnings.push({
         componentId: 'pkg-base',
         code: 'BASIC',
-        name: 'Monthly Base Salary',
+        name: 'Monthly Fixed Salary',
         category: 'EARNING',
-        isProrated: true,
         monthlyAmountMinor: params.salaryPackage.monthlyCtcMinor,
       });
     } else {
-      // First pass: find FIXED earning items (and BASIC specifically)
       for (const item of items) {
         const comp = params.componentsById.get(item.componentId);
         const category = comp?.category ?? 'EARNING';
@@ -364,11 +333,7 @@ export function calculateEmployeePayrollEntry(params: {
         if (category === 'EARNING' && item.calcType === 'FIXED') {
           const amt = item.amountMinor ?? 0n;
           if (code === 'BASIC' || monthlyBasicMinor === 0n) {
-            if (code === 'BASIC') {
-              monthlyBasicMinor = amt;
-            } else if (monthlyBasicMinor === 0n) {
-              monthlyBasicMinor = amt;
-            }
+            monthlyBasicMinor = amt;
           }
         }
       }
@@ -376,7 +341,6 @@ export function calculateEmployeePayrollEntry(params: {
         monthlyBasicMinor = params.salaryPackage.monthlyCtcMinor;
       }
 
-      // Compute all EARNING items first
       for (const item of items) {
         const comp = params.componentsById.get(item.componentId);
         const category = comp?.category ?? 'EARNING';
@@ -397,18 +361,16 @@ export function calculateEmployeePayrollEntry(params: {
           );
         }
 
-        monthlyPackageGrossMinor += amt;
-        resolvedPkgItems.push({
+        monthlyPackageEarningsMinor += amt;
+        resolvedEarnings.push({
           componentId: item.componentId,
           code: comp?.code ?? 'EARNING',
           name: comp?.name ?? 'Earning Component',
           category: 'EARNING',
-          isProrated: comp?.isProrated ?? true,
           monthlyAmountMinor: amt,
         });
       }
 
-      // Next compute DEDUCTION & EMPLOYER_CONTRIBUTION items from package
       for (const item of items) {
         const comp = params.componentsById.get(item.componentId);
         const category = comp?.category ?? 'DEDUCTION';
@@ -423,8 +385,8 @@ export function calculateEmployeePayrollEntry(params: {
         } else if (item.calcType === 'PERCENT_OF_GROSS') {
           const bps = BigInt(item.basisPoints ?? comp?.defaultBasisPoints ?? 0);
           const refGross =
-            monthlyPackageGrossMinor > 0n
-              ? monthlyPackageGrossMinor
+            monthlyPackageEarningsMinor > 0n
+              ? monthlyPackageEarningsMinor
               : params.salaryPackage.monthlyCtcMinor;
           amt = roundScaledBigInt(refGross * bps, 10000n, params.policy.roundingMode);
         } else if (item.calcType === 'STATUTORY_PLACEHOLDER') {
@@ -434,85 +396,103 @@ export function calculateEmployeePayrollEntry(params: {
             roundScaledBigInt(monthlyBasicMinor * bps, 10000n, params.policy.roundingMode);
         }
 
-        resolvedPkgItems.push({
+        resolvedDeductionsAndContribs.push({
           componentId: item.componentId,
           code: comp?.code ?? (category === 'DEDUCTION' ? 'DED' : 'ER_CONTRIB'),
           name: comp?.name ?? 'Deduction Component',
           category,
-          isProrated: comp?.isProrated ?? false,
           monthlyAmountMinor: amt,
         });
       }
     }
   }
 
-  // Pro-rate base salary if employee was not employed for the entire calendar period (mid-month join/termination)
-  const isPartialEmploymentMonth =
-    params.attendance.employedDaysHalf < params.attendance.periodCalendarDaysHalf;
+  // Exact Fixed 30-Day Calculations
+  const monthlySalaryMinor = monthlyPackageEarningsMinor;
+  const dailySalaryMinor = roundScaledBigInt(
+    monthlySalaryMinor,
+    BigInt(FIXED_DIVISOR_DAYS),
+    params.policy.roundingMode,
+  );
+  const payableDaysHalfBig = BigInt(params.attendance.payableDaysHalf);
+  const attendanceSalaryMinor = roundScaledBigInt(
+    monthlySalaryMinor * payableDaysHalfBig,
+    BigInt(FIXED_DIVISOR_HALF_DAYS),
+    params.policy.roundingMode,
+  );
 
-  for (const item of resolvedPkgItems) {
-    let appliedAmount = item.monthlyAmountMinor;
-    let note: string | null = null;
-
-    if (item.isProrated && isPartialEmploymentMonth && params.attendance.periodCalendarDaysHalf > 0) {
-      appliedAmount = roundScaledBigInt(
-        item.monthlyAmountMinor * BigInt(params.attendance.employedDaysHalf),
-        BigInt(params.attendance.periodCalendarDaysHalf),
+  // Distribute exact fixed-30 attendance earnings across earning components
+  if (resolvedEarnings.length > 0 && attendanceSalaryMinor > 0n) {
+    const payableLabel = `${params.attendance.payableDaysHalf / 2}d / 30d basis`;
+    const scaledAmounts = resolvedEarnings.map((item) =>
+      roundScaledBigInt(
+        item.monthlyAmountMinor * payableDaysHalfBig,
+        BigInt(FIXED_DIVISOR_HALF_DAYS),
         params.policy.roundingMode,
-      );
-      note = `Prorated for ${params.attendance.employedDaysHalf / 2}/${params.attendance.periodCalendarDaysHalf / 2} employed days`;
-    }
-
-    const lineItem: PayrollEntryLineItem = {
-      id: params.generateId(),
-      payrollEntryId: params.payrollEntryId,
-      componentId: item.componentId === 'pkg-base' ? null : item.componentId,
-      code: item.code,
-      name: item.name,
-      category: item.category,
-      amountMinor: appliedAmount,
-      isAdjustment: false,
-      notes: note,
-    };
-
-    if (item.category === 'EARNING') {
-      earningItems.push(lineItem);
-    } else if (item.category === 'DEDUCTION') {
-      deductionItems.push(lineItem);
-    } else {
-      employerItems.push(lineItem);
-    }
-  }
-
-  // 2) Overtime Earning Component
-  if (params.attendance.overtimeMinutes > 0 && monthlyPackageGrossMinor > 0n) {
-    const overtimePayMinor = roundScaledBigInt(
-      monthlyPackageGrossMinor *
-        2n *
-        BigInt(params.attendance.overtimeMinutes) *
-        BigInt(params.policy.overtimeMultiplierBps),
-      BigInt(params.attendance.divisorDaysHalf) *
-        BigInt(options.dailyWorkHours) *
-        60n *
-        10000n,
-      params.policy.roundingMode,
+      ),
     );
-    if (overtimePayMinor > 0n) {
+    const sumScaled = scaledAmounts.reduce((acc, v) => acc + v, 0n);
+    const remainder = attendanceSalaryMinor - sumScaled;
+    if (remainder !== 0n && scaledAmounts.length > 0) {
+      let maxIdx = 0;
+      for (let i = 1; i < scaledAmounts.length; i++) {
+        if (scaledAmounts[i]! > scaledAmounts[maxIdx]!) maxIdx = i;
+      }
+      scaledAmounts[maxIdx] = scaledAmounts[maxIdx]! + remainder;
+    }
+
+    resolvedEarnings.forEach((item, idx) => {
       earningItems.push({
         id: params.generateId(),
         payrollEntryId: params.payrollEntryId,
-        componentId: null,
-        code: 'OVERTIME',
-        name: 'Overtime Compensation',
+        componentId: item.componentId === 'pkg-base' ? null : item.componentId,
+        code: item.code,
+        name: item.name,
         category: 'EARNING',
-        amountMinor: overtimePayMinor,
+        amountMinor: scaledAmounts[idx]!,
         isAdjustment: false,
-        notes: `${params.attendance.overtimeMinutes} mins @ ${(params.policy.overtimeMultiplierBps / 10000).toFixed(2)}x`,
+        notes: `Fixed 30-day rate (${payableLabel})`,
       });
+    });
+  } else if (resolvedEarnings.length > 0) {
+    // 0 payable days -> keep explicit 0 line item for clarity
+    earningItems.push({
+      id: params.generateId(),
+      payrollEntryId: params.payrollEntryId,
+      componentId:
+        resolvedEarnings[0]!.componentId === 'pkg-base' ? null : resolvedEarnings[0]!.componentId,
+      code: resolvedEarnings[0]!.code,
+      name: resolvedEarnings[0]!.name,
+      category: 'EARNING',
+      amountMinor: 0n,
+      isAdjustment: false,
+      notes: '0 payable attendance days',
+    });
+  }
+
+  // Package Deductions & Employer Contributions (only applied when attendance earnings > 0)
+  for (const item of resolvedDeductionsAndContribs) {
+    const applied = attendanceSalaryMinor > 0n ? item.monthlyAmountMinor : 0n;
+    const li: PayrollEntryLineItem = {
+      id: params.generateId(),
+      payrollEntryId: params.payrollEntryId,
+      componentId: item.componentId,
+      code: item.code,
+      name: item.name,
+      category: item.category,
+      amountMinor: applied,
+      isAdjustment: false,
+      notes: applied === 0n ? 'Skipped on zero attendance earnings' : null,
+    };
+    if (item.category === 'DEDUCTION') {
+      deductionItems.push(li);
+    } else {
+      employerItems.push(li);
     }
   }
 
-  // 3) Bonuses / Incentives (Manual EARNING adjustments)
+  // 2) Separately Authorized Bonuses, Incentives, Overtime & Manual Deductions
+  let bonusMinor = 0n;
   for (const adj of params.manualAdjustments ?? []) {
     const li: PayrollEntryLineItem = {
       id: params.generateId(),
@@ -527,80 +507,17 @@ export function calculateEmployeePayrollEntry(params: {
     };
     if (adj.category === 'EARNING') {
       earningItems.push(li);
+      bonusMinor += adj.amountMinor;
     } else {
       deductionItems.push(li);
     }
   }
 
-  // 4) Independent Attendance / Unpaid Leave / Half-Day / Late Deductions
-  if (params.attendance.absentAndUnpaidLeaveHalf > 0 && monthlyPackageGrossMinor > 0n) {
-    const lopMinor = roundScaledBigInt(
-      monthlyPackageGrossMinor * BigInt(params.attendance.absentAndUnpaidLeaveHalf),
-      BigInt(params.attendance.divisorDaysHalf),
-      params.policy.roundingMode,
-    );
-    if (lopMinor > 0n) {
-      deductionItems.push({
-        id: params.generateId(),
-        payrollEntryId: params.payrollEntryId,
-        componentId: null,
-        code: 'LOP_ABSENCE',
-        name: 'Unpaid Leave & Absence Deduction',
-        category: 'DEDUCTION',
-        amountMinor: lopMinor,
-        isAdjustment: false,
-        notes: `${params.attendance.absentDays} absent day(s), ${params.attendance.unpaidLeaveDays} unpaid leave day(s)`,
-      });
-    }
-  }
+  const grossEarningsMinor = attendanceSalaryMinor + bonusMinor;
+  const otherDeductionsMinor = deductionItems.reduce((sum, x) => sum + x.amountMinor, 0n);
+  let availableBeforeAdvance = grossEarningsMinor - otherDeductionsMinor;
 
-  if (params.attendance.halfDayUnpaidCount > 0 && monthlyPackageGrossMinor > 0n) {
-    const halfDedMinor = roundScaledBigInt(
-      monthlyPackageGrossMinor * BigInt(params.attendance.halfDayUnpaidCount),
-      BigInt(params.attendance.divisorDaysHalf),
-      params.policy.roundingMode,
-    );
-    if (halfDedMinor > 0n) {
-      deductionItems.push({
-        id: params.generateId(),
-        payrollEntryId: params.payrollEntryId,
-        componentId: null,
-        code: 'HALF_DAY_DED',
-        name: 'Half-Day Deduction',
-        category: 'DEDUCTION',
-        amountMinor: halfDedMinor,
-        isAdjustment: false,
-        notes: `${params.attendance.halfDayUnpaidCount} unpaid half-day(s)`,
-      });
-    }
-  }
-
-  if (params.attendance.latePenaltyHalfDays > 0 && monthlyPackageGrossMinor > 0n) {
-    const lateDedMinor = roundScaledBigInt(
-      monthlyPackageGrossMinor * BigInt(params.attendance.latePenaltyHalfDays),
-      BigInt(params.attendance.divisorDaysHalf),
-      params.policy.roundingMode,
-    );
-    if (lateDedMinor > 0n) {
-      deductionItems.push({
-        id: params.generateId(),
-        payrollEntryId: params.payrollEntryId,
-        componentId: null,
-        code: 'LATE_PENALTY',
-        name: 'Late Arrival Policy Penalty',
-        category: 'DEDUCTION',
-        amountMinor: lateDedMinor,
-        isAdjustment: false,
-        notes: `${params.attendance.lateDays} late arrivals (${params.attendance.latePenaltyHalfDays * 0.5} day deduction)`,
-      });
-    }
-  }
-
-  const grossEarningsMinor = earningItems.reduce((sum, x) => sum + x.amountMinor, 0n);
-  const deductionsBeforeAdvance = deductionItems.reduce((sum, x) => sum + x.amountMinor, 0n);
-  let availableBeforeAdvance = grossEarningsMinor - deductionsBeforeAdvance;
-
-  // 5) Advance Recovery (prevent duplicate deductions + guard against negative net pay from advance recovery)
+  // 3) Advance Recovery (prevent duplicate deductions & negative net pay from auto-advance recovery)
   const advancePlans: AdvanceDeductionPlan[] = [];
   let advanceDeductedMinor = 0n;
 
@@ -641,7 +558,7 @@ export function calculateEmployeePayrollEntry(params: {
     }
   }
 
-  const totalDeductionsMinor = deductionItems.reduce((sum, x) => sum + x.amountMinor, 0n);
+  const totalDeductionsMinor = otherDeductionsMinor + advanceDeductedMinor;
   const employerContribMinor = employerItems.reduce((sum, x) => sum + x.amountMinor, 0n);
   const netPayMinor = grossEarningsMinor - totalDeductionsMinor;
 
@@ -651,15 +568,24 @@ export function calculateEmployeePayrollEntry(params: {
 
   return {
     salaryPackageId: params.salaryPackage?.id ?? null,
-    periodDaysHalf: params.attendance.divisorDaysHalf,
+    monthlySalaryMinor,
+    dailySalaryMinor,
+    periodDaysHalf: FIXED_DIVISOR_HALF_DAYS,
+    presentDays: params.attendance.presentDays,
+    halfDays: params.attendance.halfDays,
+    absentDays: params.attendance.absentDays,
+    paidLeaveDaysHalf: params.attendance.paidLeaveDaysHalf,
+    unpaidLeaveDaysHalf: params.attendance.unpaidLeaveDaysHalf,
+    holidayDays: params.attendance.holidayDays,
     payableDaysHalf: params.attendance.payableDaysHalf,
     lopDaysHalf: params.attendance.lopDaysHalf,
-    overtimeMinutes: params.attendance.overtimeMinutes,
-    monthlyConfiguredEarningsMinor: monthlyPackageGrossMinor,
+    attendanceSalaryMinor,
+    bonusMinor,
     grossEarningsMinor,
     totalDeductionsMinor,
     employerContribMinor,
     advanceDeductedMinor,
+    otherDeductionsMinor,
     netPayMinor,
     lineItems: [...earningItems, ...deductionItems, ...employerItems],
     advancePlans,

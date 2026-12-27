@@ -3,32 +3,26 @@ import { LocalDateSchema, UuidSchema } from './common';
 
 export const AttendanceStatusSchema = z.enum([
   'PRESENT',
-  'LATE',
-  'HALF_DAY',
   'ABSENT',
-  'ON_LEAVE',
+  'HALF_DAY',
+  'LEAVE',
   'HOLIDAY',
-  'WEEKLY_OFF',
-  'MISSED_PUNCH',
 ]);
 
 export const AttendanceStatusInputSchema = z
   .enum([
     'PRESENT',
-    'LATE',
-    'HALF_DAY',
     'ABSENT',
-    'ON_LEAVE',
+    'HALF_DAY',
     'LEAVE',
+    'ON_LEAVE',
     'HOLIDAY',
-    'WEEKLY_OFF',
-    'MISSED_PUNCH',
   ])
   .transform((value): z.infer<typeof AttendanceStatusSchema> =>
-    value === 'LEAVE' ? 'ON_LEAVE' : value,
+    value === 'ON_LEAVE' ? 'LEAVE' : value,
   );
 
-export const PunchTypeSchema = z.enum(['CHECK_IN', 'BREAK_START', 'BREAK_END', 'CHECK_OUT']);
+export const PunchTypeSchema = z.enum(['CHECK_IN', 'CHECK_OUT']);
 export const PunchSourceSchema = z.enum([
   'WEB',
   'MOBILE_WEB',
@@ -71,13 +65,8 @@ export const ManualAttendanceSchema = z.object({
   employeeId: UuidSchema,
   attendanceDate: LocalDateSchema,
   status: AttendanceStatusInputSchema,
-  shiftId: UuidSchema.optional(),
   firstCheckInUtc: z.string().datetime().nullable().optional(),
   lastCheckOutUtc: z.string().datetime().nullable().optional(),
-  workedMinutes: z.number().int().min(0).max(1440).optional(),
-  breakMinutes: z.number().int().min(0).max(480).optional(),
-  lateMinutes: z.number().int().min(0).max(720).optional(),
-  overtimeMinutes: z.number().int().min(0).max(960).optional(),
   notes: z.string().trim().max(500).optional(),
 });
 export type ManualAttendanceRequest = z.infer<typeof ManualAttendanceSchema>;
@@ -85,7 +74,6 @@ export type ManualAttendanceRequest = z.infer<typeof ManualAttendanceSchema>;
 export const BulkAttendanceEntrySchema = z.object({
   employeeId: UuidSchema,
   status: AttendanceStatusInputSchema.optional(),
-  workedMinutes: z.number().int().min(0).max(1440).optional(),
   notes: z.string().trim().max(300).optional(),
 });
 
@@ -136,7 +124,6 @@ export const AdminOverrideAttendanceSchema = z.object({
   status: AttendanceStatusInputSchema,
   firstCheckInUtc: z.string().datetime().nullable().optional(),
   lastCheckOutUtc: z.string().datetime().nullable().optional(),
-  workedMinutes: z.number().int().min(0).max(1440).optional(),
   notes: z.string().trim().min(5).max(500),
   expectedVersion: z.number().int().min(1),
 });
@@ -148,14 +135,9 @@ export interface AttendanceRecordDto {
   employeeName?: string;
   employeeCode?: string;
   attendanceDate: string;
-  shiftId: string;
   status: z.infer<typeof AttendanceStatusSchema>;
   firstCheckInUtc: string | null;
   lastCheckOutUtc: string | null;
-  workedMinutes: number;
-  breakMinutes: number;
-  lateMinutes: number;
-  overtimeMinutes: number;
   isRegularized: boolean;
   source?: z.infer<typeof PunchSourceSchema>;
   notes: string | null;
@@ -198,9 +180,6 @@ export interface CalendarDayDto {
   isHoliday: boolean;
   holidayName: string | null;
   status: CalendarDayStatus;
-  workedMinutes: number;
-  lateMinutes: number;
-  overtimeMinutes: number;
   firstCheckInUtc: string | null;
   lastCheckOutUtc: string | null;
   isRegularized: boolean;
@@ -216,16 +195,12 @@ export interface MonthlyAttendanceCalendarDto {
   employeeName: string;
   summary: {
     present: number;
-    late: number;
     halfDay: number;
     absent: number;
-    onLeave: number;
+    leave: number;
     holiday: number;
     weeklyOff: number;
-    missedPunch: number;
-    totalWorkedMinutes: number;
-    totalOvertimeMinutes: number;
-    totalLateMinutes: number;
+    payableDays: number;
   };
   days: CalendarDayDto[];
 }

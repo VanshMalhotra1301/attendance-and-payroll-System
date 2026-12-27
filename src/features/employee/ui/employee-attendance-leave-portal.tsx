@@ -17,7 +17,6 @@ import type {
   LeaveBalanceDto,
   LeaveRequestDto,
   LeaveTypeDto,
-  WorkShiftDto,
 } from '@shared/contracts';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
@@ -43,6 +42,16 @@ import {
   formatAttendanceStatusLabel,
 } from '@features/attendance/ui/monthly-calendar';
 
+function fmtIstTime(utcIso: string | null, tz: string): string {
+  if (!utcIso) return '—';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(utcIso));
+}
+
 export interface EmployeeAttendanceLeavePortalProps {
   companyTimezone: string;
   employeeId?: string;
@@ -52,7 +61,6 @@ export interface EmployeeAttendanceLeavePortalProps {
   initialLeaveRequests: readonly LeaveRequestDto[];
   leaveTypes: readonly LeaveTypeDto[];
   holidays: readonly HolidayDto[];
-  shifts: readonly WorkShiftDto[];
 }
 
 export function EmployeeAttendanceLeavePortal(props: EmployeeAttendanceLeavePortalProps) {
@@ -427,7 +435,7 @@ export function EmployeeAttendanceLeavePortal(props: EmployeeAttendanceLeavePort
                 <TableHeader>
                   <TableRow>
                     <TableHead>Date</TableHead>
-                    <TableHead>Worked / Late</TableHead>
+                    <TableHead>Check-In / Out</TableHead>
                     <TableHead>Source</TableHead>
                     <TableHead>Status</TableHead>
                   </TableRow>
@@ -437,9 +445,8 @@ export function EmployeeAttendanceLeavePortal(props: EmployeeAttendanceLeavePort
                     <TableRow key={att.id}>
                       <TableCell className="tabular-nums text-xs font-medium">{att.attendanceDate}</TableCell>
                       <TableCell className="tabular-nums text-xs text-muted-foreground">
-                        {att.workedMinutes}m
-                        {att.lateMinutes > 0 ? ` · ${att.lateMinutes}m late` : ''}
-                        {att.overtimeMinutes > 0 ? ` · +${att.overtimeMinutes}m OT` : ''}
+                        {fmtIstTime(att.firstCheckInUtc, props.companyTimezone)} /{' '}
+                        {fmtIstTime(att.lastCheckOutUtc, props.companyTimezone)}
                       </TableCell>
                       <TableCell>
                         <Badge variant="outline" className="font-mono text-[10px]">

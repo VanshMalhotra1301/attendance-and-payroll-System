@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AttendanceRecord } from '@modules/attendance/domain/attendance';
 import {
   computeMonthlyAttendancePercentage,
+  computeTotalPresentDaysThisMonth,
 } from '@modules/reporting/domain/analytics-calculator';
 import {
   generateReportPdfBytes,
@@ -10,19 +11,14 @@ import {
 } from '@modules/reporting/domain/tabular-export';
 import { asLocalDate } from '@shared/kernel';
 
-function rec(date: string, status: AttendanceRecord['status'], ot = 0): AttendanceRecord {
+function rec(date: string, status: AttendanceRecord['status']): AttendanceRecord {
   return {
     id: `r-${date}`,
     employeeId: 'e1',
     attendanceDate: asLocalDate(date),
-    shiftId: 's1',
     status,
     firstCheckInUtc: null,
     lastCheckOutUtc: null,
-    workedMinutes: status === 'ABSENT' ? 0 : 480,
-    breakMinutes: 60,
-    lateMinutes: status === 'LATE' ? 20 : 0,
-    overtimeMinutes: ot,
     isRegularized: false,
     regularizationId: null,
     leaveRequestId: null,
@@ -34,17 +30,17 @@ function rec(date: string, status: AttendanceRecord['status'], ot = 0): Attendan
 }
 
 describe('Phase 8 Unit: Analytics Calculations & CSV/XLSX/PDF Exporters', () => {
-  it('computes monthly attendance percentage excluding holidays and weekly offs', () => {
+  it('computes monthly attendance percentage and total present days excluding holidays', () => {
     const sample = [
       rec('2026-12-01', 'PRESENT'),
-      rec('2026-12-02', 'LATE'),
+      rec('2026-12-02', 'PRESENT'),
       rec('2026-12-03', 'HALF_DAY'),
       rec('2026-12-04', 'ABSENT'),
       rec('2026-12-05', 'HOLIDAY'),
-      rec('2026-12-06', 'WEEKLY_OFF'),
     ];
-    // Denominator = 4 working-day logs (Holiday & WeeklyOff excluded). Numerator = 1 + 1 + 0.5 + 0 = 2.5 -> 62.5%
+    // Denominator = 4 non-holiday logs. Numerator = 1 + 1 + 0.5 + 0 = 2.5 -> 62.5%
     expect(computeMonthlyAttendancePercentage(sample)).toBe(62.5);
+    expect(computeTotalPresentDaysThisMonth(sample)).toBe(2.5);
     expect(computeMonthlyAttendancePercentage([])).toBe(0);
   });
 
@@ -74,15 +70,15 @@ describe('Phase 8 Unit: Analytics Calculations & CSV/XLSX/PDF Exporters', () => 
 
   it('generates valid OpenXML XLSX ZIP package containing styled sheet XML and organisation metadata', () => {
     const bytes = generateReportXlsxBytes({
-      title: 'Overtime Report',
+      title: 'Monthly Payroll Report',
       companyName: 'Bhawani Auto Parts Pvt. Ltd.',
       generatedAtUtc: '2026-12-17T10:00:00.000Z',
       filterSummary: 'Period=2026-12',
       columns: [
         { key: 'emp', label: 'Employee' },
-        { key: 'otMins', label: 'OT Minutes' },
+        { key: 'payableDays', label: 'Payable Days' },
       ],
-      rows: [{ emp: 'Rahul Sharma', otMins: 95 }],
+      rows: [{ emp: 'Rahul Sharma', payableDays: 30 }],
     });
 
     // Verify PKZIP local file header (0x50 0x4B 0x03 0x04) & EOCD signature
@@ -94,9 +90,9 @@ describe('Phase 8 Unit: Analytics Calculations & CSV/XLSX/PDF Exporters', () => 
     const rawText = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     expect(rawText).toContain('[Content_Types].xml');
     expect(rawText).toContain('xl/worksheets/sheet1.xml');
-    expect(rawText).toContain('Overtime Report — Bhawani Auto Parts Pvt. Ltd.');
+    expect(rawText).toContain('Monthly Payroll Report — Bhawani Auto Parts Pvt. Ltd.');
     expect(rawText).toContain('<t>Rahul Sharma</t>');
-    expect(rawText).toContain('<v>95</v>');
+    expect(rawText).toContain('<v>30</v>');
   });
 
   it('builds valid multi-page tabular %PDF-1.4 reports for large row sets', () => {

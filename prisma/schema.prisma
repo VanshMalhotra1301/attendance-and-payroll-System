@@ -60,9 +60,7 @@ enum ExitType {
 }
 
 enum ProrationBasis {
-  CALENDAR_DAYS
   FIXED_30_DAYS
-  SCHEDULED_WORKING_DAYS
 }
 
 enum RoundingMode {
@@ -87,19 +85,14 @@ enum SalaryCalcType {
 
 enum AttendanceStatus {
   PRESENT
-  LATE
-  HALF_DAY
   ABSENT
-  ON_LEAVE
+  HALF_DAY
+  LEAVE
   HOLIDAY
-  WEEKLY_OFF
-  MISSED_PUNCH
 }
 
 enum PunchType {
   CHECK_IN
-  BREAK_START
-  BREAK_END
   CHECK_OUT
 }
 
@@ -416,33 +409,6 @@ model Designation {
   @@map("designations")
 }
 
-model WorkShift {
-  id                       String   @id @default(uuid()) @db.Uuid
-  name                     String   @db.VarChar(120)
-  code                     String   @unique @db.VarChar(40)
-  startTimeMinutes         Int
-  endTimeMinutes           Int
-  isOvernight              Boolean  @default(false)
-  breakMinutes             Int      @default(60)
-  graceLateMinutes         Int      @default(15)
-  halfDayThresholdMinutes  Int      @default(240)
-  fullDayThresholdMinutes  Int      @default(450)
-  overtimeEligible         Boolean  @default(false)
-  overtimeThresholdMinutes Int      @default(540)
-  weeklyOffDaysJson        Json     @default("[0]")
-  isDefault                Boolean  @default(false)
-  isActive                 Boolean  @default(true)
-  createdAt                DateTime @default(now()) @db.Timestamptz(6)
-  updatedAt                DateTime @updatedAt @db.Timestamptz(6)
-
-  defaultEmployees  Employee[]         @relation("EmployeeDefaultShift")
-  shiftAssignments  ShiftAssignment[]
-  attendanceRecords AttendanceRecord[]
-
-  @@index([isActive])
-  @@map("work_shifts")
-}
-
 model HolidayCalendar {
   id        String   @id @default(uuid()) @db.Uuid
   branchId  String?  @db.Uuid
@@ -493,7 +459,6 @@ model Employee {
   branchId                 String         @db.Uuid
   departmentId             String?        @db.Uuid
   designationId            String?        @db.Uuid
-  defaultShiftId           String         @db.Uuid
   managerId                String?        @db.Uuid
   employmentType           EmploymentType @default(FULL_TIME)
   status                   EmployeeStatus @default(INVITED)
@@ -518,14 +483,12 @@ model Employee {
   branch            Branch                            @relation(fields: [branchId], references: [id], onDelete: Restrict)
   department        Department?                       @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   designation       Designation?                      @relation(fields: [designationId], references: [id], onDelete: Restrict)
-  defaultShift      WorkShift                         @relation("EmployeeDefaultShift", fields: [defaultShiftId], references: [id], onDelete: Restrict)
   manager           Employee?                         @relation("EmployeeManager", fields: [managerId], references: [id], onDelete: Restrict)
   directReports     Employee[]                        @relation("EmployeeManager")
   userAccount       User?
   inviteTokens      InviteToken[]
   documents         EmployeeDocument[]
   salaryPackages    EmployeeSalaryPackage[]
-  shiftAssignments  ShiftAssignment[]
   attendanceRecords AttendanceRecord[]
   attendancePunches AttendancePunch[]
   regularizations   AttendanceRegularizationRequest[]
@@ -569,11 +532,11 @@ model PayrollPolicy {
   name                       String         @unique @db.VarChar(140)
   payCycleAnchorDay          Int            @default(1)
   paydayOffsetDays           Int            @default(5)
-  prorationBasis             ProrationBasis @default(CALENDAR_DAYS)
+  prorationBasis             ProrationBasis @default(FIXED_30_DAYS)
   roundingMode               RoundingMode   @default(HALF_UP)
-  overtimeMultiplierBps      Int            @default(15000)
-  lateGracePenaltyEnabled    Boolean        @default(false)
-  lateCountPerHalfDay        Int            @default(3)
+  countHolidaysAsPayable     Boolean        @default(false)
+  countPaidLeaveAsPayable    Boolean        @default(true)
+  countWeeklyOffsAsPayable   Boolean        @default(false)
   autoDeductApprovedAdvances Boolean        @default(true)
   statutoryConfigJson        Json           @default("{}")
   isDefault                  Boolean        @default(false)
@@ -642,12 +605,14 @@ model SalaryStructureTemplateItem {
 }
 
 model EmployeeSalaryPackage {
-  id              String    @id @default(uuid()) @db.Uuid
-  employeeId      String    @db.Uuid
-  templateId      String?   @db.Uuid
-  currency        String    @default("INR") @db.Char(3)
-  monthlyCtcMinor BigInt
-  effectiveFrom   DateTime  @db.Date
+  id                String    @id @default(uuid()) @db.Uuid
+  employeeId        String    @db.Uuid
+  templateId        String?   @db.Uuid
+  currency          String    @default("INR") @db.Char(3)
+  monthlyCtcMinor   BigInt
+  monthlyCtcDecimal Decimal   @default(0) @db.Decimal(14, 2)
+  dailyRateDecimal  Decimal   @default(0) @db.Decimal(14, 2)
+  effectiveFrom     DateTime  @db.Date
   effectiveTo     DateTime? @db.Date
   reason          String?   @db.Text
   version         Int       @default(1)
@@ -681,36 +646,16 @@ model EmployeeSalaryPackageItem {
 }
 
 // ============================================================================
-// ATTENDANCE & SHIFTS
+// DAY-WISE ATTENDANCE (CALENDAR DATE IN ORGANISATION TIMEZONE)
 // ============================================================================
-
-model ShiftAssignment {
-  id            String    @id @default(uuid()) @db.Uuid
-  employeeId    String    @db.Uuid
-  shiftId       String    @db.Uuid
-  effectiveFrom DateTime  @db.Date
-  effectiveTo   DateTime? @db.Date
-  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
-
-  employee Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  shift    WorkShift @relation(fields: [shiftId], references: [id], onDelete: Restrict)
-
-  @@index([employeeId, effectiveFrom])
-  @@map("shift_assignments")
-}
 
 model AttendanceRecord {
   id               String           @id @default(uuid()) @db.Uuid
   employeeId       String           @db.Uuid
   attendanceDate   DateTime         @db.Date
-  shiftId          String           @db.Uuid
   status           AttendanceStatus
   firstCheckInUtc  DateTime?        @db.Timestamptz(6)
   lastCheckOutUtc  DateTime?        @db.Timestamptz(6)
-  workedMinutes    Int              @default(0)
-  breakMinutes     Int              @default(0)
-  lateMinutes      Int              @default(0)
-  overtimeMinutes  Int              @default(0)
   isRegularized    Boolean          @default(false)
   regularizationId String?          @db.Uuid
   leaveRequestId   String?          @db.Uuid
@@ -721,7 +666,6 @@ model AttendanceRecord {
   updatedAt        DateTime         @updatedAt @db.Timestamptz(6)
 
   employee        Employee                          @relation(fields: [employeeId], references: [id], onDelete: Cascade)
-  shift           WorkShift                         @relation(fields: [shiftId], references: [id], onDelete: Restrict)
   leaveRequest    LeaveRequest?                     @relation(fields: [leaveRequestId], references: [id], onDelete: Restrict)
   punches         AttendancePunch[]
   regularizations AttendanceRegularizationRequest[]
@@ -851,19 +795,22 @@ model LeaveRequest {
 // ============================================================================
 
 model PayrollRun {
-  id                   String           @id @default(uuid()) @db.Uuid
-  policyId             String           @db.Uuid
-  year                 Int
-  month                Int
-  periodStart          DateTime         @db.Date
-  periodEnd            DateTime         @db.Date
-  currency             String           @default("INR") @db.Char(3)
-  status               PayrollRunStatus @default(DRAFT)
-  employeeCount        Int              @default(0)
-  totalGrossMinor      BigInt           @default(0)
-  totalDeductionsMinor BigInt           @default(0)
-  totalNetMinor        BigInt           @default(0)
-  finalizedAt          DateTime?        @db.Timestamptz(6)
+  id                     String           @id @default(uuid()) @db.Uuid
+  policyId               String           @db.Uuid
+  year                   Int
+  month                  Int
+  periodStart            DateTime         @db.Date
+  periodEnd              DateTime         @db.Date
+  currency               String           @default("INR") @db.Char(3)
+  status                 PayrollRunStatus @default(DRAFT)
+  employeeCount          Int              @default(0)
+  totalGrossMinor        BigInt           @default(0)
+  totalGrossDecimal      Decimal          @default(0) @db.Decimal(14, 2)
+  totalDeductionsMinor   BigInt           @default(0)
+  totalDeductionsDecimal Decimal          @default(0) @db.Decimal(14, 2)
+  totalNetMinor          BigInt           @default(0)
+  totalNetDecimal        Decimal          @default(0) @db.Decimal(14, 2)
+  finalizedAt            DateTime?        @db.Timestamptz(6)
   finalizedByUserId    String?          @db.Uuid
   paidAt               DateTime?        @db.Timestamptz(6)
   voidReason           String?          @db.Text
@@ -883,20 +830,40 @@ model PayrollRun {
 }
 
 model PayrollEntry {
-  id                   String   @id @default(uuid()) @db.Uuid
-  payrollRunId         String   @db.Uuid
-  employeeId           String   @db.Uuid
-  salaryPackageId      String?  @db.Uuid
-  periodDaysHalf       Int
-  payableDaysHalf      Int
-  lopDaysHalf          Int
-  overtimeMinutes      Int      @default(0)
-  grossEarningsMinor   BigInt
-  totalDeductionsMinor BigInt
-  employerContribMinor BigInt   @default(0)
-  advanceDeductedMinor BigInt   @default(0)
-  netPayMinor          BigInt
-  warningsJson         Json?
+  id                     String   @id @default(uuid()) @db.Uuid
+  payrollRunId           String   @db.Uuid
+  employeeId             String   @db.Uuid
+  salaryPackageId        String?  @db.Uuid
+  monthlySalaryMinor     BigInt   @default(0)
+  monthlySalaryDecimal   Decimal  @default(0) @db.Decimal(14, 2)
+  dailySalaryMinor       BigInt   @default(0)
+  dailySalaryDecimal     Decimal  @default(0) @db.Decimal(14, 2)
+  periodDaysHalf         Int
+  presentDays            Int      @default(0)
+  halfDays               Int      @default(0)
+  absentDays             Int      @default(0)
+  paidLeaveDaysHalf      Int      @default(0)
+  unpaidLeaveDaysHalf    Int      @default(0)
+  holidayDays            Int      @default(0)
+  payableDaysHalf        Int
+  payableDays            Decimal  @default(0) @db.Decimal(6, 2)
+  lopDaysHalf            Int
+  attendanceSalaryMinor  BigInt   @default(0)
+  attendanceSalaryDecimal Decimal @default(0) @db.Decimal(14, 2)
+  bonusMinor             BigInt   @default(0)
+  bonusDecimal           Decimal  @default(0) @db.Decimal(14, 2)
+  grossEarningsMinor     BigInt
+  grossEarningsDecimal   Decimal  @default(0) @db.Decimal(14, 2)
+  totalDeductionsMinor   BigInt
+  totalDeductionsDecimal Decimal  @default(0) @db.Decimal(14, 2)
+  employerContribMinor   BigInt   @default(0)
+  advanceDeductedMinor   BigInt   @default(0)
+  advanceDeductedDecimal Decimal  @default(0) @db.Decimal(14, 2)
+  otherDeductionsMinor   BigInt   @default(0)
+  otherDeductionsDecimal Decimal  @default(0) @db.Decimal(14, 2)
+  netPayMinor            BigInt
+  netPayDecimal          Decimal  @default(0) @db.Decimal(14, 2)
+  warningsJson           Json?
   createdAt            DateTime @default(now()) @db.Timestamptz(6)
   updatedAt            DateTime @updatedAt @db.Timestamptz(6)
 
@@ -921,6 +888,7 @@ model PayrollEntryLineItem {
   name           String                  @db.VarChar(120)
   category       SalaryComponentCategory
   amountMinor    BigInt
+  amountDecimal  Decimal                 @default(0) @db.Decimal(14, 2)
   isAdjustment   Boolean                 @default(false)
   notes          String?                 @db.Text
 
@@ -932,19 +900,22 @@ model PayrollEntryLineItem {
 }
 
 model Payslip {
-  id                   String   @id @default(uuid()) @db.Uuid
-  payrollRunId         String   @db.Uuid
-  payrollEntryId       String   @unique @db.Uuid
-  employeeId           String   @db.Uuid
-  year                 Int
-  month                Int
-  payslipNumber        String   @unique @db.VarChar(60)
-  currency             String   @default("INR") @db.Char(3)
-  grossEarningsMinor   BigInt
-  totalDeductionsMinor BigInt
-  netPayMinor          BigInt
-  snapshotJson         Json
-  issuedAt             DateTime @default(now()) @db.Timestamptz(6)
+  id                     String   @id @default(uuid()) @db.Uuid
+  payrollRunId           String   @db.Uuid
+  payrollEntryId         String   @unique @db.Uuid
+  employeeId             String   @db.Uuid
+  year                   Int
+  month                  Int
+  payslipNumber          String   @unique @db.VarChar(60)
+  currency               String   @default("INR") @db.Char(3)
+  grossEarningsMinor     BigInt
+  grossEarningsDecimal   Decimal  @default(0) @db.Decimal(14, 2)
+  totalDeductionsMinor   BigInt
+  totalDeductionsDecimal Decimal  @default(0) @db.Decimal(14, 2)
+  netPayMinor            BigInt
+  netPayDecimal          Decimal  @default(0) @db.Decimal(14, 2)
+  snapshotJson           Json
+  issuedAt               DateTime @default(now()) @db.Timestamptz(6)
 
   payrollRun   PayrollRun   @relation(fields: [payrollRunId], references: [id], onDelete: Restrict)
   payrollEntry PayrollEntry @relation(fields: [payrollEntryId], references: [id], onDelete: Restrict)
@@ -962,6 +933,7 @@ model SalaryPayment {
   employeeId        String              @db.Uuid
   currency          String              @default("INR") @db.Char(3)
   amountMinor       BigInt
+  amountDecimal     Decimal             @default(0) @db.Decimal(14, 2)
   paymentMethod     PaymentMethod       @default(BANK_TRANSFER)
   status            SalaryPaymentStatus @default(PENDING)
   referenceNumber   String?             @db.VarChar(120)
@@ -985,13 +957,16 @@ model SalaryPayment {
 }
 
 model EmployeeAdvance {
-  id                     String        @id @default(uuid()) @db.Uuid
-  employeeId             String        @db.Uuid
-  currency               String        @default("INR") @db.Char(3)
-  principalAmountMinor   BigInt
-  installmentAmountMinor BigInt
-  remainingBalanceMinor  BigInt
-  reason                 String        @db.Text
+  id                       String        @id @default(uuid()) @db.Uuid
+  employeeId               String        @db.Uuid
+  currency                 String        @default("INR") @db.Char(3)
+  principalAmountMinor     BigInt
+  principalAmountDecimal   Decimal       @default(0) @db.Decimal(14, 2)
+  installmentAmountMinor   BigInt
+  installmentAmountDecimal Decimal       @default(0) @db.Decimal(14, 2)
+  remainingBalanceMinor    BigInt
+  remainingBalanceDecimal  Decimal       @default(0) @db.Decimal(14, 2)
+  reason                   String        @db.Text
   status                 AdvanceStatus @default(REQUESTED)
   approvedByUserId       String?       @db.Uuid
   approvedAt             DateTime?     @db.Timestamptz(6)
@@ -1015,6 +990,7 @@ model AdvanceRepayment {
   payrollEntryId String?  @db.Uuid
   currency       String   @default("INR") @db.Char(3)
   amountMinor    BigInt
+  amountDecimal  Decimal  @default(0) @db.Decimal(14, 2)
   repaidAt       DateTime @default(now()) @db.Timestamptz(6)
   notes          String?  @db.Text
 

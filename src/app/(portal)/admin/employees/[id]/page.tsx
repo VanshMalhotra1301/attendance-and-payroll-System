@@ -44,7 +44,6 @@ export default async function AdminEmployeeProfilePage({
         branches={data.branches}
         departments={data.departments}
         designations={data.designations}
-        shifts={data.shifts}
         logs={data.logs}
       />
     </DashboardShell>

@@ -1,7 +1,7 @@
 import type { LocalDateString } from '@shared/kernel';
 
 export type SalaryCalcType = 'FIXED' | 'PERCENT_OF_BASIC' | 'PERCENT_OF_GROSS' | 'STATUTORY_PLACEHOLDER';
-export type ProrationBasis = 'CALENDAR_DAYS' | 'FIXED_30_DAYS' | 'SCHEDULED_WORKING_DAYS';
+export type ProrationBasis = 'FIXED_30_DAYS';
 export type RoundingMode = 'HALF_UP' | 'BANKERS' | 'FLOOR' | 'CEILING';
 export type SalaryComponentCategory = 'EARNING' | 'DEDUCTION' | 'EMPLOYER_CONTRIBUTION';
 export type PayrollRunStatus =
@@ -31,9 +31,9 @@ export interface PayrollPolicy {
   readonly paydayOffsetDays: number;
   readonly prorationBasis: ProrationBasis;
   readonly roundingMode: RoundingMode;
-  readonly overtimeMultiplierBps: number;
-  readonly lateGracePenaltyEnabled: boolean;
-  readonly lateCountPerHalfDay: number;
+  readonly countHolidaysAsPayable: boolean;
+  readonly countPaidLeaveAsPayable: boolean;
+  readonly countWeeklyOffsAsPayable: boolean;
   readonly autoDeductApprovedAdvances: boolean;
   readonly statutoryConfigJson: Record<string, unknown>;
   readonly isDefault: boolean;
@@ -119,14 +119,24 @@ export interface PayrollEntry {
   readonly payrollRunId: string;
   readonly employeeId: string;
   readonly salaryPackageId: string | null;
+  readonly monthlySalaryMinor: bigint;
+  readonly dailySalaryMinor: bigint;
   readonly periodDaysHalf: number;
+  readonly presentDays: number;
+  readonly halfDays: number;
+  readonly absentDays: number;
+  readonly paidLeaveDaysHalf: number;
+  readonly unpaidLeaveDaysHalf: number;
+  readonly holidayDays: number;
   readonly payableDaysHalf: number;
   readonly lopDaysHalf: number;
-  readonly overtimeMinutes: number;
+  readonly attendanceSalaryMinor: bigint;
+  readonly bonusMinor: bigint;
   readonly grossEarningsMinor: bigint;
   readonly totalDeductionsMinor: bigint;
   readonly employerContribMinor: bigint;
   readonly advanceDeductedMinor: bigint;
+  readonly otherDeductionsMinor: bigint;
   readonly netPayMinor: bigint;
   readonly warningsJson: readonly string[] | null;
   readonly lineItems: readonly PayrollEntryLineItem[];

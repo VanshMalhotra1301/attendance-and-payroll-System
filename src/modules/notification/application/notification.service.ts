@@ -241,9 +241,8 @@ export class NotificationService implements NotificationDispatcherPort {
           if (
             rec &&
             (rec.firstCheckInUtc !== null ||
-              rec.status === 'ON_LEAVE' ||
-              rec.status === 'HOLIDAY' ||
-              rec.status === 'WEEKLY_OFF')
+              rec.status === 'LEAVE' ||
+              rec.status === 'HOLIDAY')
           ) {
             continue;
           }

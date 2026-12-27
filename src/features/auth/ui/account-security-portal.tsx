@@ -453,6 +453,10 @@ export function AccountSecurityPortal({
                     <img
                       src={avatarUrl}
                       alt={profile.fullName}
+                      width={64}
+                      height={64}
+                      loading="lazy"
+                      decoding="async"
                       className="h-16 w-16 rounded-full border object-cover"
                     />
                   ) : (

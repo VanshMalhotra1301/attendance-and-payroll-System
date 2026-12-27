@@ -1,16 +1,8 @@
 import type { LocalDateString } from '@shared/kernel';
 
-export type AttendanceStatus =
-  | 'PRESENT'
-  | 'LATE'
-  | 'HALF_DAY'
-  | 'ABSENT'
-  | 'ON_LEAVE'
-  | 'HOLIDAY'
-  | 'WEEKLY_OFF'
-  | 'MISSED_PUNCH';
+export type AttendanceStatus = 'PRESENT' | 'ABSENT' | 'HALF_DAY' | 'LEAVE' | 'HOLIDAY';
 
-export type PunchType = 'CHECK_IN' | 'BREAK_START' | 'BREAK_END' | 'CHECK_OUT';
+export type PunchType = 'CHECK_IN' | 'CHECK_OUT';
 export type PunchSource =
   | 'WEB'
   | 'MOBILE_WEB'
@@ -21,27 +13,14 @@ export type PunchSource =
   | 'REGULARIZATION';
 export type ApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
 
-export interface ShiftAssignment {
-  readonly id: string;
-  readonly employeeId: string;
-  readonly shiftId: string;
-  readonly effectiveFrom: LocalDateString;
-  readonly effectiveTo: LocalDateString | null;
-  readonly createdAt: Date;
-}
-
 export interface AttendanceRecord {
   readonly id: string;
   readonly employeeId: string;
   readonly attendanceDate: LocalDateString;
-  readonly shiftId: string;
   readonly status: AttendanceStatus;
+  /** Informational timestamps only — never affect attendance-day counts or salary calculation. */
   readonly firstCheckInUtc: Date | null;
   readonly lastCheckOutUtc: Date | null;
-  readonly workedMinutes: number;
-  readonly breakMinutes: number;
-  readonly lateMinutes: number;
-  readonly overtimeMinutes: number;
   readonly isRegularized: boolean;
   readonly regularizationId: string | null;
   readonly leaveRequestId: string | null;

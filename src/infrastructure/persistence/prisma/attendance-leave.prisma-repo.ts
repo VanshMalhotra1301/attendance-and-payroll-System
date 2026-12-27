@@ -6,7 +6,6 @@ import type {
   LeaveRequest as PrismaLeaveRequest,
   LeaveType as PrismaLeaveType,
   Prisma,
-  ShiftAssignment as PrismaShiftAssignment,
 } from '@prisma/client';
 import { AppError, type LocalDateString, type OrgContext } from '@shared/kernel';
 import {
@@ -20,7 +19,6 @@ import type {
   AttendancePunch,
   AttendanceRecord,
   AttendanceRegularizationRequest,
-  ShiftAssignment,
 } from '@modules/attendance/domain/attendance';
 import type {
   AttendanceFilter,
@@ -35,38 +33,20 @@ import type {
 import type { LeaveRepository } from '@modules/leave/repository/leave.repository';
 import {
   fromUtcDate,
-  fromUtcDateOrNull,
   mapPrismaConflictError,
   toNullableJsonSafe,
   toUtcDate,
-  toUtcDateOrNull,
 } from './prisma-helpers';
 import type { PrismaUnitOfWork } from './prisma-unit-of-work';
-
-function mapShiftAssignment(row: PrismaShiftAssignment): ShiftAssignment {
-  return {
-    id: row.id,
-    employeeId: row.employeeId,
-    shiftId: row.shiftId,
-    effectiveFrom: fromUtcDate(row.effectiveFrom),
-    effectiveTo: fromUtcDateOrNull(row.effectiveTo),
-    createdAt: row.createdAt,
-  };
-}
 
 function mapAttendanceRecord(row: PrismaAttendanceRecord): AttendanceRecord {
   return {
     id: row.id,
     employeeId: row.employeeId,
     attendanceDate: fromUtcDate(row.attendanceDate),
-    shiftId: row.shiftId,
     status: row.status,
     firstCheckInUtc: row.firstCheckInUtc,
     lastCheckOutUtc: row.lastCheckOutUtc,
-    workedMinutes: row.workedMinutes,
-    breakMinutes: row.breakMinutes,
-    lateMinutes: row.lateMinutes,
-    overtimeMinutes: row.overtimeMinutes,
     isRegularized: row.isRegularized,
     regularizationId: row.regularizationId,
     leaveRequestId: row.leaveRequestId,
@@ -168,48 +148,6 @@ function mapLeaveRequest(row: PrismaLeaveRequest): LeaveRequest {
 export class PrismaAttendanceRepository implements AttendanceRepository {
   constructor(private readonly uow: PrismaUnitOfWork) {}
 
-  async findActiveShiftAssignment(
-    _ctx: OrgContext,
-    employeeId: string,
-    date: LocalDateString,
-  ): Promise<ShiftAssignment | null> {
-    const db = this.uow.resolveExecutor();
-    const target = toUtcDate(date);
-    const row = await db.shiftAssignment.findFirst({
-      where: {
-        employeeId,
-        effectiveFrom: { lte: target },
-        OR: [{ effectiveTo: null }, { effectiveTo: { gte: target } }],
-      },
-      orderBy: { effectiveFrom: 'desc' },
-    });
-    return row ? mapShiftAssignment(row) : null;
-  }
-
-  async saveShiftAssignment(
-    _ctx: OrgContext,
-    assignment: ShiftAssignment,
-    tx?: TransactionScope,
-  ): Promise<void> {
-    const db = this.uow.resolveExecutor(tx);
-    await db.shiftAssignment.upsert({
-      where: { id: assignment.id },
-      create: {
-        id: assignment.id,
-        employeeId: assignment.employeeId,
-        shiftId: assignment.shiftId,
-        effectiveFrom: toUtcDate(assignment.effectiveFrom),
-        effectiveTo: toUtcDateOrNull(assignment.effectiveTo),
-        createdAt: assignment.createdAt,
-      },
-      update: {
-        shiftId: assignment.shiftId,
-        effectiveFrom: toUtcDate(assignment.effectiveFrom),
-        effectiveTo: toUtcDateOrNull(assignment.effectiveTo),
-      },
-    });
-  }
-
   async listRecords(
     _ctx: OrgContext,
     filter: AttendanceFilter,
@@ -278,14 +216,9 @@ export class PrismaAttendanceRepository implements AttendanceRepository {
     const data = {
       employeeId: record.employeeId,
       attendanceDate: toUtcDate(record.attendanceDate),
-      shiftId: record.shiftId,
       status: record.status,
       firstCheckInUtc: record.firstCheckInUtc,
       lastCheckOutUtc: record.lastCheckOutUtc,
-      workedMinutes: record.workedMinutes,
-      breakMinutes: record.breakMinutes,
-      lateMinutes: record.lateMinutes,
-      overtimeMinutes: record.overtimeMinutes,
       isRegularized: record.isRegularized,
       regularizationId: record.regularizationId,
       leaveRequestId: record.leaveRequestId,

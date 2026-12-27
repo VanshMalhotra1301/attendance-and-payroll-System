@@ -1,12 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import dynamic from 'next/dynamic';
 import {
   BellRing,
+  CalendarDays,
   CalendarPlus,
   Check,
   ClipboardCheck,
-  Clock,
   Megaphone,
   Plus,
   QrCode,
@@ -23,7 +24,6 @@ import type {
   LeaveRequestDto,
   LeaveTypeDto,
   QrTokenDto,
-  WorkShiftDto,
 } from '@shared/contracts';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
@@ -45,7 +45,22 @@ import { TableSkeleton } from '@components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@components/ui/table';
 import { Textarea } from '@components/ui/textarea';
 import { useToast } from '@components/ui/toast';
-import { MonthlyAttendanceCalendar, formatAttendanceStatusLabel } from './monthly-calendar';
+import { formatAttendanceStatusLabel } from './monthly-calendar';
+
+const DynamicMonthlyCalendar = dynamic(
+  () => import('./monthly-calendar').then((m) => m.MonthlyAttendanceCalendar),
+  { ssr: false, loading: () => <TableSkeleton rows={4} cols={7} /> },
+);
+
+function fmtClockInTz(utcIso: string | null, timeZone: string): string {
+  if (!utcIso) return '—';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(utcIso));
+}
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
@@ -72,13 +87,11 @@ function attendanceBadgeVariant(
   switch (status) {
     case 'PRESENT':
       return 'success';
-    case 'LATE':
     case 'HALF_DAY':
       return 'warning';
     case 'ABSENT':
-    case 'MISSED_PUNCH':
       return 'destructive';
-    case 'ON_LEAVE':
+    case 'LEAVE':
       return 'secondary';
     default:
       return 'outline';
@@ -89,7 +102,7 @@ export interface AdminAttendancePanelProps {
   companyTimezone: string;
   employees: readonly EmployeeDto[];
   branches: readonly { id: string; name: string; code: string }[];
-  shifts: readonly WorkShiftDto[];
+  weeklyOffDays?: readonly number[];
   initialAttendance: readonly AttendanceRecordDto[];
   initialRegularizations: readonly AttendanceRegularizationDto[];
   initialLeaveRequests: readonly LeaveRequestDto[];
@@ -119,16 +132,12 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
   ]);
   const [leaveTypes, setLeaveTypes] = useState<LeaveTypeDto[]>(() => [...props.initialLeaveTypes]);
   const [holidays, setHolidays] = useState<HolidayDto[]>(() => [...props.initialHolidays]);
-  const [shifts, setShifts] = useState<WorkShiftDto[]>(() => [...props.shifts]);
 
   // Modals
   const [manualOpen, setManualOpen] = useState(false);
   const [manualEmpId, setManualEmpId] = useState(props.employees[0]?.id ?? '');
   const [manualDate, setManualDate] = useState('2026-12-18');
   const [manualStatus, setManualStatus] = useState('PRESENT');
-  const [manualWorked, setManualWorked] = useState('');
-  const [manualLate, setManualLate] = useState('');
-  const [manualOt, setManualOt] = useState('');
   const [manualNotes, setManualNotes] = useState('');
   const [submittingManual, setSubmittingManual] = useState(false);
 
@@ -218,9 +227,6 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
           employeeId: manualEmpId,
           attendanceDate: manualDate,
           status: manualStatus,
-          workedMinutes: manualWorked ? Number(manualWorked) : undefined,
-          lateMinutes: manualLate ? Number(manualLate) : undefined,
-          overtimeMinutes: manualOt ? Number(manualOt) : undefined,
           notes: manualNotes.trim() || undefined,
         }),
       });
@@ -429,27 +435,6 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
     }
   }
 
-  async function toggleShiftWeeklyOff(shift: WorkShiftDto, dayIndex: number) {
-    const exists = shift.weeklyOffDays.includes(dayIndex);
-    const nextDays = exists
-      ? shift.weeklyOffDays.filter((d) => d !== dayIndex)
-      : [...shift.weeklyOffDays, dayIndex].sort((a, b) => a - b);
-
-    const res = await fetch(`/api/v1/company/shifts/${shift.id}/weekly-off`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ weeklyOffDays: nextDays }),
-    });
-    const json = (await res.json()) as { data?: WorkShiftDto; error?: { message: string } };
-    if (!res.ok || !json.data) {
-      toast({ title: 'Failed', description: json.error?.message ?? 'Could not update weekly off.', variant: 'error' });
-      return;
-    }
-    setShifts((prev) => prev.map((s) => (s.id === shift.id ? json.data! : s)));
-    setCalendarRefreshSignal((s) => s + 1);
-    toast({ title: 'Weekly off updated', description: `${shift.name} schedule saved.`, variant: 'success' });
-  }
-
   async function handleSendAttendanceReminders() {
     setSendingNotify(true);
     try {
@@ -535,7 +520,7 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
                   <DialogHeader>
                     <DialogTitle>Daily Attendance Entry</DialogTitle>
                     <DialogDescription>
-                      Create or update a single attendance day (`PRESENT`, `ABSENT`, `HALF_DAY`, `LEAVE`).
+                      Create or update one day-wise record (`PRESENT`, `HALF_DAY`, `LEAVE`, `ABSENT`, `HOLIDAY`).
                     </DialogDescription>
                   </DialogHeader>
                   <form onSubmit={handleManualSubmit} className="space-y-3">
@@ -562,28 +547,13 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
                         <Select value={manualStatus} onValueChange={setManualStatus}>
                           <SelectTrigger><SelectValue /></SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="PRESENT">Present</SelectItem>
-                            <SelectItem value="LATE">Late</SelectItem>
-                            <SelectItem value="HALF_DAY">Half Day</SelectItem>
+                            <SelectItem value="PRESENT">Present (1.0 day)</SelectItem>
+                            <SelectItem value="HALF_DAY">Half Day (0.5 day)</SelectItem>
                             <SelectItem value="LEAVE">Leave</SelectItem>
-                            <SelectItem value="ABSENT">Absent</SelectItem>
+                            <SelectItem value="ABSENT">Absent (0 days)</SelectItem>
                             <SelectItem value="HOLIDAY">Holiday</SelectItem>
                           </SelectContent>
                         </Select>
-                      </div>
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-3">
-                      <div className="space-y-1">
-                        <Label htmlFor="man-worked">Worked (mins)</Label>
-                        <Input id="man-worked" type="number" min={0} placeholder="Auto" value={manualWorked} onChange={(e) => setManualWorked(e.target.value)} />
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="man-late">Late (mins)</Label>
-                        <Input id="man-late" type="number" min={0} placeholder="0" value={manualLate} onChange={(e) => setManualLate(e.target.value)} />
-                      </div>
-                      <div className="space-y-1">
-                        <Label htmlFor="man-ot">OT (mins)</Label>
-                        <Input id="man-ot" type="number" min={0} placeholder="0" value={manualOt} onChange={(e) => setManualOt(e.target.value)} />
                       </div>
                     </div>
                     <div className="space-y-1">
@@ -861,7 +831,6 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
                 <SelectContent>
                   <SelectItem value="ALL">All Statuses</SelectItem>
                   <SelectItem value="PRESENT">Present</SelectItem>
-                  <SelectItem value="LATE">Late</SelectItem>
                   <SelectItem value="HALF_DAY">Half Day</SelectItem>
                   <SelectItem value="LEAVE">Leave</SelectItem>
                   <SelectItem value="ABSENT">Absent</SelectItem>
@@ -885,7 +854,7 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
         </CardHeader>
         <CardContent>
           {loadingRecords ? (
-            <TableSkeleton rows={4} cols={6} />
+            <TableSkeleton rows={4} cols={5} />
           ) : records.length === 0 ? (
             <EmptyState
               title="No matching attendance logs"
@@ -897,8 +866,7 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
                 <TableRow>
                   <TableHead>Date</TableHead>
                   <TableHead>Employee</TableHead>
-                  <TableHead>Worked</TableHead>
-                  <TableHead>Late / OT</TableHead>
+                  <TableHead>Check-In / Out</TableHead>
                   <TableHead>Source</TableHead>
                   <TableHead>Status</TableHead>
                 </TableRow>
@@ -911,10 +879,9 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
                       <div>{att.employeeName ?? att.employeeId}</div>
                       {att.notes && <div className="text-[11px] text-muted-foreground">{att.notes}</div>}
                     </TableCell>
-                    <TableCell className="tabular-nums text-xs text-muted-foreground">{att.workedMinutes}m</TableCell>
                     <TableCell className="tabular-nums text-xs text-muted-foreground">
-                      {att.lateMinutes > 0 ? <span className="text-amber-600">{att.lateMinutes}m late</span> : 'On time'}
-                      {att.overtimeMinutes > 0 && <span className="ml-1.5 text-emerald-600">+{att.overtimeMinutes}m OT</span>}
+                      {fmtClockInTz(att.firstCheckInUtc, props.companyTimezone)} /{' '}
+                      {fmtClockInTz(att.lastCheckOutUtc, props.companyTimezone)}
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline" className="font-mono text-[10px]">
@@ -934,8 +901,8 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
         </CardContent>
       </Card>
 
-      {/* Monthly Employee Calendar */}
-      <MonthlyAttendanceCalendar
+      {/* Lazy-Loaded Monthly Employee Calendar */}
+      <DynamicMonthlyCalendar
         employeeOptions={props.employees.map((e) => ({
           id: e.id,
           fullName: e.fullName,
@@ -952,7 +919,7 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
               <ClipboardCheck className="h-4 w-4 text-primary" />
               <CardTitle>Attendance Corrections</CardTitle>
             </div>
-            <CardDescription>Review missing-punch and late regularization requests</CardDescription>
+            <CardDescription>Review attendance date and punch correction requests</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5">
             {regularizations.length === 0 ? (
@@ -1109,43 +1076,30 @@ export function AdminAttendancePanel(props: AdminAttendancePanelProps) {
         <Card>
           <CardHeader>
             <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-primary" />
-              <CardTitle>Shift Rules &amp; Weekly Offs</CardTitle>
+              <CalendarDays className="h-4 w-4 text-primary" />
+              <CardTitle>Day-Wise Attendance &amp; Weekly Off Rules</CardTitle>
             </div>
-            <CardDescription>Click weekdays to toggle weekly offs per shift</CardDescription>
+            <CardDescription>
+              Calendar day attendance evaluated in {props.companyTimezone} (one final status per date)
+            </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
-            {shifts.map((shift) => (
-              <div key={shift.id} className="space-y-2 rounded-md border p-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">
-                    {shift.name} ({shift.code})
-                  </span>
-                  <span className="text-muted-foreground tabular-nums">
-                    Grace {shift.graceLateMinutes}m · OT after {shift.overtimeThresholdMinutes}m
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {WEEKDAYS.map((dayName, idx) => {
-                    const isOff = shift.weeklyOffDays.includes(idx);
-                    return (
-                      <button
-                        key={dayName}
-                        type="button"
-                        onClick={() => void toggleShiftWeeklyOff(shift, idx)}
-                        className={`rounded border px-2 py-0.5 text-[11px] font-medium transition ${
-                          isOff
-                            ? 'border-primary bg-primary text-primary-foreground'
-                            : 'border-border bg-background text-muted-foreground hover:bg-muted'
-                        }`}
-                      >
-                        {dayName}
-                      </button>
-                    );
-                  })}
-                </div>
+          <CardContent className="space-y-3 text-xs">
+            <div className="rounded-md border bg-muted/30 p-3 space-y-1.5">
+              <div className="font-medium text-foreground">Organisation Weekly Offs</div>
+              <div className="flex flex-wrap gap-1.5">
+                {WEEKDAYS.map((dayName, idx) => {
+                  const isOff = (props.weeklyOffDays ?? [0]).includes(idx);
+                  return (
+                    <Badge key={dayName} variant={isOff ? 'default' : 'outline'} className="text-[11px]">
+                      {dayName}
+                    </Badge>
+                  );
+                })}
               </div>
-            ))}
+              <p className="text-[11px] text-muted-foreground">
+                Configure weekly off days and working days inside the Organisation Profile tab. Multiple check-in/out punches record timestamps without duplicating attendance days.
+              </p>
+            </div>
           </CardContent>
         </Card>
       </div>

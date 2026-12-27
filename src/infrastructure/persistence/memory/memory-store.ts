@@ -19,7 +19,6 @@ import type {
   Holiday,
   HolidayCalendar,
   OrganisationSettings,
-  WorkShift,
 } from '@modules/company/domain/company';
 import type {
   Employee,
@@ -30,7 +29,6 @@ import type {
   AttendancePunch,
   AttendanceRecord,
   AttendanceRegularizationRequest,
-  ShiftAssignment,
 } from '@modules/attendance/domain/attendance';
 import type { LeaveBalance, LeaveRequest, LeaveType } from '@modules/leave/domain/leave';
 import type {
@@ -57,13 +55,11 @@ export interface InMemoryDatabaseSnapshot {
   branches: Map<string, Branch>;
   departments: Map<string, Department>;
   designations: Map<string, Designation>;
-  workShifts: Map<string, WorkShift>;
   holidayCalendars: Map<string, HolidayCalendar>;
   holidays: Map<string, Holiday>;
   employees: Map<string, Employee>;
   employeeDocuments: Map<string, EmployeeDocument>;
   salaryPackages: Map<string, EmployeeSalaryPackage>;
-  shiftAssignments: Map<string, ShiftAssignment>;
   attendanceRecords: Map<string, AttendanceRecord>;
   attendancePunches: Map<string, AttendancePunch>;
   regularizations: Map<string, AttendanceRegularizationRequest>;
@@ -96,13 +92,11 @@ export function createEmptyInMemoryStore(): InMemoryDatabaseSnapshot {
     branches: new Map(),
     departments: new Map(),
     designations: new Map(),
-    workShifts: new Map(),
     holidayCalendars: new Map(),
     holidays: new Map(),
     employees: new Map(),
     employeeDocuments: new Map(),
     salaryPackages: new Map(),
-    shiftAssignments: new Map(),
     attendanceRecords: new Map(),
     attendancePunches: new Map(),
     regularizations: new Map(),
@@ -155,13 +149,11 @@ export class InMemoryUnitOfWork implements UnitOfWork {
     this.store.branches = backup.branches;
     this.store.departments = backup.departments;
     this.store.designations = backup.designations;
-    this.store.workShifts = backup.workShifts;
     this.store.holidayCalendars = backup.holidayCalendars;
     this.store.holidays = backup.holidays;
     this.store.employees = backup.employees;
     this.store.employeeDocuments = backup.employeeDocuments;
     this.store.salaryPackages = backup.salaryPackages;
-    this.store.shiftAssignments = backup.shiftAssignments;
     this.store.attendanceRecords = backup.attendanceRecords;
     this.store.attendancePunches = backup.attendancePunches;
     this.store.regularizations = backup.regularizations;

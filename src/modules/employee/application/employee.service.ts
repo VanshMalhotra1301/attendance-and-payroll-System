@@ -96,7 +96,64 @@ export class EmployeeService {
     }
 
     const page = await this.employeeRepo.list(ctx, filter, pagination);
-    const items = await Promise.all(page.items.map((e) => this.toDto(ctx, e)));
+    if (page.items.length === 0) {
+      return { ...page, items: [] };
+    }
+    const canSeeSalary = hasPermission(ctx, 'employee:salary:read_all');
+    const todayLocal = asLocalDate(this.clock.now().toISOString().slice(0, 10));
+    const empIds = page.items.map((e) => e.id);
+
+    const [branches, depts, desigs, salaryPackagesMap] = await Promise.all([
+      this.companyRepo.listBranches(ctx),
+      this.companyRepo.listDepartments(ctx),
+      this.companyRepo.listDesignations(ctx),
+      canSeeSalary
+        ? this.employeeRepo.listEffectiveSalaryPackagesMap(ctx, empIds, todayLocal)
+        : Promise.resolve(new Map<string, EmployeeSalaryPackage>()),
+    ]);
+
+    const branchMap = new Map(branches.map((b) => [b.id, b.name]));
+    const deptMap = new Map(depts.map((d) => [d.id, d.name]));
+    const desigMap = new Map(desigs.map((d) => [d.id, d.title]));
+
+    const items: EmployeeDto[] = page.items.map((e) => {
+      const pkg = canSeeSalary ? (salaryPackagesMap.get(e.id) ?? null) : null;
+      const salaryCurrency = pkg?.currency ?? ctx.orgCurrency;
+      const monthlySalaryMinor = canSeeSalary && pkg ? Number(pkg.monthlyCtcMinor) : null;
+      return {
+        id: e.id,
+        employeeCode: e.employeeCode,
+        firstName: e.firstName,
+        lastName: e.lastName,
+        fullName: `${e.firstName} ${e.lastName}`,
+        workEmail: e.workEmail,
+        phone: e.phone,
+        branchId: e.branchId,
+        branchName: branchMap.get(e.branchId),
+        departmentId: e.departmentId,
+        departmentName: e.departmentId ? (deptMap.get(e.departmentId) ?? null) : null,
+        designationId: e.designationId,
+        designationTitle: e.designationId ? (desigMap.get(e.designationId) ?? null) : null,
+        managerId: e.managerId,
+        employmentType: e.employmentType,
+        status: e.status,
+        joiningDate: e.joiningDate,
+        terminationDate: e.terminationDate,
+        lastWorkingDate: e.lastWorkingDate ?? null,
+        exitType: e.exitType ?? null,
+        exitReason: e.exitReason ?? null,
+        exitNotes: e.exitNotes ?? null,
+        archivedAt: e.archivedAt ? e.archivedAt.toISOString() : null,
+        monthlySalaryMinor,
+        monthlySalaryFormatted:
+          monthlySalaryMinor !== null ? formatMoneyFromMinor(monthlySalaryMinor, salaryCurrency) : null,
+        currency: salaryCurrency,
+        bankAccountMasked: canSeeSalary ? e.bankAccountMasked : null,
+        bankIfscOrRouting: canSeeSalary ? e.bankIfscOrRouting : null,
+        profileInfo: e.profileInfo ?? null,
+        version: e.version,
+      };
+    });
     return { ...page, items };
   }
 
@@ -186,9 +243,6 @@ export class EmployeeService {
 
     const branch = await this.companyRepo.findBranchById(ctx, input.branchId);
     if (!branch) throw new AppError('NOT_FOUND', 'Branch not found.');
-
-    const shift = await this.companyRepo.findWorkShiftById(ctx, input.defaultShiftId);
-    if (!shift) throw new AppError('NOT_FOUND', 'Work shift not found.');
 
     if (input.departmentId) {
       const dept = await this.companyRepo.findDepartmentById(ctx, input.departmentId);
@@ -284,7 +338,6 @@ export class EmployeeService {
       branchId: input.branchId,
       departmentId: input.departmentId ?? null,
       designationId: input.designationId ?? null,
-      defaultShiftId: input.defaultShiftId,
       managerId: input.managerId ?? null,
       employmentType: input.employmentType,
       status: employeeStatus,
@@ -486,10 +539,6 @@ export class EmployeeService {
       const branch = await this.companyRepo.findBranchById(ctx, input.branchId);
       if (!branch) throw new AppError('NOT_FOUND', 'Branch not found.');
     }
-    if (input.defaultShiftId) {
-      const shift = await this.companyRepo.findWorkShiftById(ctx, input.defaultShiftId);
-      if (!shift) throw new AppError('NOT_FOUND', 'Work shift not found.');
-    }
     if (input.departmentId) {
       const dept = await this.companyRepo.findDepartmentById(ctx, input.departmentId);
       if (!dept) throw new AppError('NOT_FOUND', 'Department not found.');
@@ -517,7 +566,6 @@ export class EmployeeService {
       branchId: input.branchId ?? existing.branchId,
       departmentId: input.departmentId !== undefined ? input.departmentId : existing.departmentId,
       designationId: input.designationId !== undefined ? input.designationId : existing.designationId,
-      defaultShiftId: input.defaultShiftId ?? existing.defaultShiftId,
       managerId: input.managerId !== undefined ? input.managerId : existing.managerId,
       employmentType: input.employmentType ?? existing.employmentType,
       joiningDate: input.joiningDate ? asLocalDate(input.joiningDate) : existing.joiningDate,
@@ -1085,11 +1133,10 @@ export class EmployeeService {
     const todayLocal = asLocalDate(this.clock.now().toISOString().slice(0, 10));
     const canSeeSalary = hasPermission(ctx, 'employee:salary:read_all') || ctx.employeeId === e.id;
 
-    const [branch, dept, desig, shift, effectivePkg, docs] = await Promise.all([
+    const [branch, dept, desig, effectivePkg, docs] = await Promise.all([
       this.companyRepo.findBranchById(ctx, e.branchId),
       e.departmentId ? this.companyRepo.findDepartmentById(ctx, e.departmentId) : Promise.resolve(null),
       e.designationId ? this.companyRepo.findDesignationById(ctx, e.designationId) : Promise.resolve(null),
-      this.companyRepo.findWorkShiftById(ctx, e.defaultShiftId),
       canSeeSalary ? this.employeeRepo.findEffectiveSalaryPackage(ctx, e.id, todayLocal) : Promise.resolve(null),
       this.employeeRepo.listDocuments(ctx, e.id),
     ]);
@@ -1111,8 +1158,6 @@ export class EmployeeService {
       departmentName: dept?.name ?? null,
       designationId: e.designationId,
       designationTitle: desig?.title ?? null,
-      defaultShiftId: e.defaultShiftId,
-      shiftName: shift?.name,
       managerId: e.managerId,
       employmentType: e.employmentType,
       status: e.status,

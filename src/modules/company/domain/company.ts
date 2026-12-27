@@ -68,26 +68,6 @@ export interface Designation {
   readonly updatedAt: Date;
 }
 
-export interface WorkShift {
-  readonly id: string;
-  readonly name: string;
-  readonly code: string;
-  readonly startTimeMinutes: number;
-  readonly endTimeMinutes: number;
-  readonly isOvernight: boolean;
-  readonly breakMinutes: number;
-  readonly graceLateMinutes: number;
-  readonly halfDayThresholdMinutes: number;
-  readonly fullDayThresholdMinutes: number;
-  readonly overtimeEligible: boolean;
-  readonly overtimeThresholdMinutes: number;
-  readonly weeklyOffDays: readonly number[];
-  readonly isDefault: boolean;
-  readonly isActive: boolean;
-  readonly createdAt: Date;
-  readonly updatedAt: Date;
-}
-
 export interface HolidayCalendar {
   readonly id: string;
   readonly branchId: string | null;

@@ -6,7 +6,7 @@ import { ScryptPasswordHasher } from '../src/infrastructure/security/password-ha
 const prisma = getPrismaClient();
 
 async function inspectState() {
-  const [users, employees, branches, departments, designations, shifts, leaveTypes, components, policies, settings, counts] =
+  const [users, employees, branches, departments, designations, leaveTypes, components, policies, settings, counts] =
     await Promise.all([
       prisma.user.findMany({
         select: {
@@ -26,7 +26,6 @@ async function inspectState() {
       prisma.branch.findMany({ select: { id: true, name: true, code: true } }),
       prisma.department.findMany({ select: { id: true, name: true, code: true } }),
       prisma.designation.findMany({ select: { id: true, title: true, code: true } }),
-      prisma.workShift.findMany({ select: { id: true, name: true, code: true } }),
       prisma.leaveType.findMany({ select: { id: true, name: true, code: true } }),
       prisma.salaryComponent.findMany({ select: { id: true, name: true, code: true } }),
       prisma.payrollPolicy.findMany({ select: { id: true, name: true } }),
@@ -60,7 +59,6 @@ async function inspectState() {
     branches,
     departments,
     designations,
-    shifts,
     leaveTypes,
     components,
     policies,
@@ -116,7 +114,6 @@ async function main() {
   await prisma.attendanceRegularizationRequest.deleteMany({});
   await prisma.attendancePunch.deleteMany({});
   await prisma.attendanceRecord.deleteMany({});
-  await prisma.shiftAssignment.deleteMany({});
 
   await prisma.employeeSalaryPackageItem.deleteMany({});
   await prisma.employeeSalaryPackage.deleteMany({});
@@ -160,14 +157,6 @@ async function main() {
   await prisma.designation.updateMany({
     where: { code: 'SPEC' },
     data: { title: 'Staff' },
-  });
-  await prisma.workShift.updateMany({
-    where: { code: 'GEN' },
-    data: { name: 'General Shift (09:30 - 18:30)' },
-  });
-  await prisma.workShift.updateMany({
-    where: { code: 'NIGHT' },
-    data: { name: 'Night Shift (22:00 - 06:00)' },
   });
   await prisma.payrollPolicy.updateMany({
     where: { isDefault: true },

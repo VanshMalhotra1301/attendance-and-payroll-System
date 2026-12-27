@@ -5,7 +5,6 @@ import type {
   AttendancePunch,
   AttendanceRecord,
   AttendanceRegularizationRequest,
-  ShiftAssignment,
 } from '@modules/attendance/domain/attendance';
 import type {
   AttendanceFilter,
@@ -22,26 +21,6 @@ import { assertExpectedVersion, type InMemoryDatabaseSnapshot } from './memory-s
 
 export class InMemoryAttendanceRepository implements AttendanceRepository {
   constructor(private readonly store: InMemoryDatabaseSnapshot) {}
-
-  async findActiveShiftAssignment(
-    _ctx: OrgContext,
-    employeeId: string,
-    date: LocalDateString,
-  ): Promise<ShiftAssignment | null> {
-    const found = Array.from(this.store.shiftAssignments.values())
-      .filter(
-        (s) =>
-          s.employeeId === employeeId &&
-          s.effectiveFrom <= date &&
-          (s.effectiveTo === null || s.effectiveTo >= date),
-      )
-      .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
-    return found[0] ? structuredClone(found[0]) : null;
-  }
-
-  async saveShiftAssignment(_ctx: OrgContext, assignment: ShiftAssignment): Promise<void> {
-    this.store.shiftAssignments.set(assignment.id, structuredClone(assignment));
-  }
 
   async listRecords(
     _ctx: OrgContext,

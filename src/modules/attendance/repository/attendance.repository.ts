@@ -1,12 +1,11 @@
 import type { LocalDateString, OrgContext } from '@shared/kernel';
 import type { PaginatedResult, PaginationParams, TransactionScope } from '@shared/persistence';
 import type {
+  ApprovalStatus,
   AttendancePunch,
   AttendanceRecord,
   AttendanceRegularizationRequest,
   AttendanceStatus,
-  ApprovalStatus,
-  ShiftAssignment,
 } from '../domain/attendance';
 
 export interface AttendanceFilter {
@@ -17,13 +16,6 @@ export interface AttendanceFilter {
 }
 
 export interface AttendanceRepository {
-  findActiveShiftAssignment(
-    ctx: OrgContext,
-    employeeId: string,
-    date: LocalDateString,
-  ): Promise<ShiftAssignment | null>;
-  saveShiftAssignment(ctx: OrgContext, assignment: ShiftAssignment, tx?: TransactionScope): Promise<void>;
-
   listRecords(
     ctx: OrgContext,
     filter: AttendanceFilter,

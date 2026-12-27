@@ -15,8 +15,12 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     'utf8',
   );
   const rlsSql = fs.readFileSync(path.join(root, 'prisma/sql/rls_policies.sql'), 'utf8');
+  const migration0005 = fs.readFileSync(
+    path.join(root, 'prisma/migrations/0005_remove_shifts_daywise_fixed30_decimal/migration.sql'),
+    'utf8',
+  );
 
-  it('includes single-organisation models, 5-role enum, employee documents, and exit metadata', () => {
+  it('includes single-organisation models, 5-role enum, fixed-30 payroll decimals & removes shifts cleanly', () => {
     const requiredModels = [
       'OrganisationSettings',
       'User',
@@ -25,7 +29,6 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
       'Branch',
       'Department',
       'Designation',
-      'WorkShift',
       'HolidayCalendar',
       'Holiday',
       'Employee',
@@ -34,7 +37,6 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
       'SalaryComponent',
       'SalaryStructureTemplate',
       'EmployeeSalaryPackage',
-      'ShiftAssignment',
       'AttendanceRecord',
       'AttendancePunch',
       'AttendanceRegularizationRequest',
@@ -57,6 +59,14 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     for (const model of requiredModels) {
       expect(schemaText).toContain(`model ${model} {`);
     }
+
+    expect(schemaText).not.toContain('model WorkShift {');
+    expect(schemaText).not.toContain('model ShiftAssignment {');
+    expect(schemaText).toContain('FIXED_30_DAYS');
+    expect(schemaText).toContain('countHolidaysAsPayable');
+    expect(schemaText).toContain('@db.Decimal(14, 2)');
+    expect(migration0005).toContain('DROP TABLE IF EXISTS "shift_assignments"');
+    expect(migration0005).toContain('DROP TABLE IF EXISTS "work_shifts"');
 
     expect(schemaText).toContain('enum OrgRole {');
     expect(schemaText).toContain('OWNER');

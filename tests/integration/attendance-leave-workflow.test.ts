@@ -23,8 +23,8 @@ function createMutableClock(
   };
 }
 
-describe('Phase 5 & 9 Integration: Attendance, QR Tokens, Corrections, Leaves & Authorization', () => {
-  it('prevents duplicate attendance records and evaluates check-in/out late & overtime in organisation timezone', async () => {
+describe('Phase 5 & 9 Integration: Day-Wise Attendance, QR Tokens, Corrections, Leaves & Authorization', () => {
+  it('enforces one attendance record per date cleanly even across multiple check-in/out punches in Asia/Kolkata', async () => {
     const store = createSeededInMemoryStore();
     const clock = createMutableClock('2026-12-18T04:20:00.000Z');
     const container = createAppContainer(store, clock);
@@ -41,17 +41,19 @@ describe('Phase 5 & 9 Integration: Attendance, QR Tokens, Corrections, Leaves & 
       'p5-idem-1',
     );
     expect(checkInRec.attendanceDate).toBe('2026-12-18');
-    expect(checkInRec.status).toBe('LATE');
-    expect(checkInRec.lateMinutes).toBe(20);
+    expect(checkInRec.status).toBe('PRESENT');
+    expect(checkInRec.firstCheckInUtc).toBe('2026-12-18T04:20:00.000Z');
     expect(checkInRec.source).toBe('WEB');
 
-    await expect(
-      container.services.attendance.recordPunch(
-        empCtx,
-        { punchType: 'CHECK_IN', source: 'WEB' },
-        'p5-idem-2',
-      ),
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    // Duplicate same-date CHECK_IN without idempotency updates informational timestamp without creating a 2nd day
+    clock.setTime('2026-12-18T06:00:00.000Z');
+    const secondPunchSameDay = await container.services.attendance.recordPunch(
+      empCtx,
+      { punchType: 'CHECK_IN', source: 'MOBILE_WEB' },
+      'p5-idem-2',
+    );
+    expect(secondPunchSameDay.id).toBe(checkInRec.id);
+    expect(secondPunchSameDay.status).toBe('PRESENT');
 
     const rawRepo = new InMemoryAttendanceRepository(store);
     await expect(
@@ -59,14 +61,9 @@ describe('Phase 5 & 9 Integration: Attendance, QR Tokens, Corrections, Leaves & 
         id: '99999999-0000-4000-8000-000000000999',
         employeeId: DEMO_IDS.bhawani.empRahul,
         attendanceDate: asLocalDate('2026-12-18'),
-        shiftId: DEMO_IDS.bhawani.shiftGeneral,
         status: 'PRESENT',
         firstCheckInUtc: null,
         lastCheckOutUtc: null,
-        workedMinutes: 480,
-        breakMinutes: 60,
-        lateMinutes: 0,
-        overtimeMinutes: 0,
         isRegularized: false,
         regularizationId: null,
         leaveRequestId: null,
@@ -84,11 +81,21 @@ describe('Phase 5 & 9 Integration: Attendance, QR Tokens, Corrections, Leaves & 
       source: 'MOBILE_WEB',
     });
     expect(checkOutRec.id).toBe(checkInRec.id);
-    expect(checkOutRec.workedMinutes).toBe(600);
-    expect(checkOutRec.overtimeMinutes).toBe(60);
-    expect(checkOutRec.lateMinutes).toBe(20);
-    expect(checkOutRec.status).toBe('LATE');
+    expect(checkOutRec.lastCheckOutUtc).toBe('2026-12-18T15:20:00.000Z');
+    expect(checkOutRec.status).toBe('PRESENT');
     expect(checkOutRec.source).toBe('MOBILE_WEB');
+
+    // Verify still strictly 1 record in Dec 18 range
+    const listOnDate = await container.services.attendance.listRecords(
+      empCtx,
+      {
+        employeeId: DEMO_IDS.bhawani.empRahul,
+        fromDate: asLocalDate('2026-12-18'),
+        toDate: asLocalDate('2026-12-18'),
+      },
+      { page: 1, pageSize: 10 },
+    );
+    expect(listOnDate.items).toHaveLength(1);
   });
 
   it('verifies signed and expiring QR tokens and blocks expired and tampered scans', async () => {
@@ -161,10 +168,10 @@ describe('Phase 5 & 9 Integration: Attendance, QR Tokens, Corrections, Leaves & 
     const parsedManual = ManualAttendanceSchema.parse({
       employeeId: DEMO_IDS.bhawani.empRahul,
       attendanceDate: '2026-12-21',
-      status: 'LEAVE',
+      status: 'ON_LEAVE',
       notes: 'Manual leave normalization check',
     });
-    expect(parsedManual.status).toBe('ON_LEAVE');
+    expect(parsedManual.status).toBe('LEAVE');
 
     await expect(
       container.services.attendance.recordManualAttendance(rahulCtx, parsedManual),
@@ -183,7 +190,7 @@ describe('Phase 5 & 9 Integration: Attendance, QR Tokens, Corrections, Leaves & 
       ownerCtx,
       parsedManual,
     );
-    expect(manualRec.status).toBe('ON_LEAVE');
+    expect(manualRec.status).toBe('LEAVE');
     expect(manualRec.source).toBe('ADMIN_OVERRIDE');
 
     const bulkRes1 = await container.services.attendance.bulkMarkAttendance(ownerCtx, {
@@ -291,9 +298,9 @@ describe('Phase 5 & 9 Integration: Attendance, QR Tokens, Corrections, Leaves & 
       year: 2026,
       month: 12,
     });
-    expect(cal.days.find((d) => d.date === '2026-12-24')?.status).toBe('ON_LEAVE');
+    expect(cal.days.find((d) => d.date === '2026-12-24')?.status).toBe('LEAVE');
     expect(cal.days.find((d) => d.date === '2026-12-25')?.status).toBe('HOLIDAY');
-    expect(cal.days.find((d) => d.date === '2026-12-26')?.status).toBe('ON_LEAVE');
+    expect(cal.days.find((d) => d.date === '2026-12-26')?.status).toBe('LEAVE');
 
     await expect(
       container.services.leave.applyLeave(rahulCtx, {

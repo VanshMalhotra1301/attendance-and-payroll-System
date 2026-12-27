@@ -9,29 +9,28 @@ import {
   type SalaryComponent,
 } from '@modules/payroll/domain/payroll';
 import {
+  FIXED_DIVISOR_DAYS,
+  FIXED_DIVISOR_HALF_DAYS,
   buildPeriodBounds,
   calculateEmployeePayrollEntry,
   enumeratePeriodDates,
-  resolveDivisorHalfDays,
   summarizeAttendanceForPayroll,
 } from '@modules/payroll/domain/payroll-calculator';
 import { generatePayslipPdfBytes } from '@modules/payroll/domain/payslip-pdf';
 
 const basePolicy: PayrollPolicy = {
   id: 'pol-1',
-  name: 'Configurable Standard',
+  name: 'Bhawani Fixed 30-Day Standard',
   payCycleAnchorDay: 1,
   paydayOffsetDays: 5,
   prorationBasis: 'FIXED_30_DAYS',
   roundingMode: 'HALF_UP',
-  overtimeMultiplierBps: 15000, // 1.5x
-  lateGracePenaltyEnabled: true,
-  lateCountPerHalfDay: 3,
+  countHolidaysAsPayable: false,
+  countPaidLeaveAsPayable: true,
+  countWeeklyOffsAsPayable: false,
   autoDeductApprovedAdvances: true,
   statutoryConfigJson: {
-    customDivisorDays: null,
-    unmarkedDaysAsPresent: true,
-    dailyWorkHours: 8,
+    unmarkedDaysAsPresent: false,
   },
   isDefault: true,
   isActive: true,
@@ -105,7 +104,6 @@ const emp: Employee = {
   branchId: 'br-1',
   departmentId: null,
   designationId: null,
-  defaultShiftId: 'sh-1',
   managerId: null,
   employmentType: 'FULL_TIME',
   status: 'ACTIVE',
@@ -119,8 +117,34 @@ const emp: Employee = {
   updatedAt: new Date(),
 };
 
+function flatPkg(monthlyMinor: bigint): EmployeeSalaryPackage {
+  return {
+    id: 'pkg-flat',
+    employeeId: 'emp-1',
+    templateId: null,
+    currency: 'INR',
+    monthlyCtcMinor: monthlyMinor,
+    effectiveFrom: asLocalDate('2026-01-01'),
+    effectiveTo: null,
+    items: [
+      {
+        id: 'i-flat',
+        packageId: 'pkg-flat',
+        componentId: 'c-basic',
+        calcType: 'FIXED',
+        amountMinor: monthlyMinor,
+        basisPoints: null,
+      },
+    ],
+    version: 1,
+    createdByUserId: 'u-1',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+}
+
 // Monthly salary = 20,000 Basic + 10,000 HRA = 30,000 INR = 3,000,000 paise; PF = 10% of Basic = 2,000 INR = 200,000 paise
-const pkg: EmployeeSalaryPackage = {
+const pkg30kWithPf: EmployeeSalaryPackage = {
   id: 'pkg-1',
   employeeId: 'emp-1',
   templateId: null,
@@ -163,23 +187,18 @@ const pkg: EmployeeSalaryPackage = {
 function attRec(
   date: string,
   status: AttendanceRecord['status'],
-  opts?: { overtimeMinutes?: number; leaveRequestId?: string | null },
+  leaveRequestId: string | null = null,
 ): AttendanceRecord {
   return {
     id: `att-${date}`,
     employeeId: 'emp-1',
     attendanceDate: asLocalDate(date),
-    shiftId: 'sh-1',
     status,
     firstCheckInUtc: null,
     lastCheckOutUtc: null,
-    workedMinutes: 480,
-    breakMinutes: 60,
-    lateMinutes: status === 'LATE' ? 25 : 0,
-    overtimeMinutes: opts?.overtimeMinutes ?? 0,
     isRegularized: false,
     regularizationId: null,
-    leaveRequestId: opts?.leaveRequestId ?? null,
+    leaveRequestId,
     notes: null,
     version: 1,
     createdAt: new Date(),
@@ -187,85 +206,132 @@ function attRec(
   };
 }
 
-describe('Phase 6 Unit: Payroll Calculator, Divisors, Leaves, Overtime, Advances & PDF', () => {
-  it('supports configurable divisors: FIXED_30_DAYS, CALENDAR_DAYS, SCHEDULED_WORKING_DAYS, and customDivisorDays', () => {
-    const febBounds = buildPeriodBounds(2026, 2); // Feb 2026 has 28 days, 4 Sundays
-    const febDates = enumeratePeriodDates(febBounds.periodStart, febBounds.periodEnd);
+describe('Fixed 30-Day Salary & Day-Wise Payroll Calculator Unit Tests', () => {
+  it('always uses fixed 30-day divisor across 28, 30, and 31-day months for ₹15,000 -> ₹500/day', () => {
+    expect(FIXED_DIVISOR_DAYS).toBe(30);
+    expect(FIXED_DIVISOR_HALF_DAYS).toBe(60);
 
-    expect(
-      resolveDivisorHalfDays({
-        periodDates: febDates,
-        prorationBasis: 'CALENDAR_DAYS',
-        customDivisorDays: null,
-        weeklyOffDays: [0],
+    const pkg15k = flatPkg(1500000n); // ₹15,000.00
+
+    const scenarios: ReadonlyArray<{
+      year: number;
+      month: number;
+      presentDays: number;
+      halfDays: number;
+      expectedSalaryMinor: bigint;
+    }> = [
+      { year: 2026, month: 12, presentDays: 20, halfDays: 0, expectedSalaryMinor: 1000000n }, // 20 * 500 = 10,000
+      { year: 2026, month: 12, presentDays: 25, halfDays: 0, expectedSalaryMinor: 1250000n }, // 25 * 500 = 12,500
+      { year: 2026, month: 2, presentDays: 28, halfDays: 0, expectedSalaryMinor: 1400000n }, // Feb 28 * 500 = 14,000
+      { year: 2026, month: 4, presentDays: 30, halfDays: 0, expectedSalaryMinor: 1500000n }, // Apr 30 * 500 = 15,000
+      { year: 2026, month: 12, presentDays: 31, halfDays: 0, expectedSalaryMinor: 1550000n }, // Dec 31 * 500 = 15,500
+      { year: 2026, month: 12, presentDays: 20, halfDays: 1, expectedSalaryMinor: 1025000n }, // 20.5 * 500 = 10,250
+    ];
+
+    for (const s of scenarios) {
+      const bounds = buildPeriodBounds(s.year, s.month);
+      const dates = enumeratePeriodDates(bounds.periodStart, bounds.periodEnd);
+      const records: AttendanceRecord[] = dates.slice(0, s.presentDays).map((d) => attRec(d, 'PRESENT'));
+      for (let i = 0; i < s.halfDays; i++) {
+        records.push(attRec(dates[s.presentDays + i]!, 'HALF_DAY'));
+      }
+
+      const summary = summarizeAttendanceForPayroll({
+        periodDates: dates,
+        joiningDate: emp.joiningDate,
+        terminationDate: null,
+        records,
+        paidLeaveRequestIds: new Set(),
+        weeklyOffDays: [],
         holidayDates: new Set(),
-      }),
-    ).toBe(56); // 28 days * 2
+        policy: basePolicy,
+      });
 
-    expect(
-      resolveDivisorHalfDays({
-        periodDates: febDates,
-        prorationBasis: 'FIXED_30_DAYS',
-        customDivisorDays: null,
-        weeklyOffDays: [0],
-        holidayDates: new Set(),
-      }),
-    ).toBe(60); // 30 days * 2
+      expect(summary.payableDaysHalf).toBe(s.presentDays * 2 + s.halfDays);
 
-    expect(
-      resolveDivisorHalfDays({
-        periodDates: febDates,
-        prorationBasis: 'SCHEDULED_WORKING_DAYS',
-        customDivisorDays: null,
-        weeklyOffDays: [0],
-        holidayDates: new Set(['2026-02-02']),
-      }),
-    ).toBe(46); // 28 - 4 Sundays - 1 holiday = 23 working days * 2
+      let seq = 1;
+      const calc = calculateEmployeePayrollEntry({
+        payrollEntryId: `entry-${s.year}-${s.month}-${s.presentDays}`,
+        employee: emp,
+        salaryPackage: pkg15k,
+        componentsById: components,
+        policy: basePolicy,
+        attendance: summary,
+        eligibleAdvances: [],
+        alreadyDeductedAdvanceIds: new Set(),
+        generateId: () => `li-${seq++}`,
+      });
 
-    expect(
-      resolveDivisorHalfDays({
-        periodDates: febDates,
-        prorationBasis: 'CALENDAR_DAYS',
-        customDivisorDays: 26,
-        weeklyOffDays: [0],
-        holidayDates: new Set(),
-      }),
-    ).toBe(52); // custom 26 days * 2
+      expect(calc.dailySalaryMinor).toBe(50000n); // ₹500.00/day ALWAYS
+      expect(calc.attendanceSalaryMinor).toBe(s.expectedSalaryMinor);
+      expect(calc.netPayMinor).toBe(s.expectedSalaryMinor);
+    }
   });
 
-  it('calculates gross earnings & deductions independently across attendance, paid/unpaid leave, half-day, OT, late penalty, bonuses & advances', () => {
+  it('applies paid/unpaid leave & configurable holiday rules, bonuses, deductions, and advance recovery cleanly', () => {
     const dec = buildPeriodBounds(2026, 12);
     const decDates = enumeratePeriodDates(dec.periodStart, dec.periodEnd);
 
-    const records: AttendanceRecord[] = [
-      // Paid leave on Dec 2 -> 0 LOP
-      attRec('2026-12-02', 'ON_LEAVE', { leaveRequestId: 'lr-paid' }),
-      // Unpaid leave (LOP) on Dec 3 -> 1 day deduction = 1000 INR = 100,000 paise
-      attRec('2026-12-03', 'ON_LEAVE', { leaveRequestId: 'lr-unpaid' }),
-      // Unpaid Half-day on Dec 4 -> 0.5 day deduction = 500 INR = 50,000 paise
-      attRec('2026-12-04', 'HALF_DAY'),
-      // Paid Half-day leave on Dec 5 -> 0 LOP
-      attRec('2026-12-05', 'HALF_DAY', { leaveRequestId: 'lr-paid' }),
-      // Absent on Dec 7 -> 1 day deduction = 1000 INR = 100,000 paise
-      attRec('2026-12-07', 'ABSENT'),
-      // 3 LATE arrivals -> policy lateCountPerHalfDay = 3 -> 0.5 day penalty = 50,000 paise
-      attRec('2026-12-08', 'LATE'),
-      attRec('2026-12-09', 'LATE'),
-      attRec('2026-12-10', 'LATE'),
-      // 120 mins (2 hours) OT on Dec 14 -> (30000 / 30 / 8) * 1.5 * 2 = 125 * 1.5 * 2 = 375 INR = 37,500 paise
-      attRec('2026-12-14', 'PRESENT', { overtimeMinutes: 120 }),
+    // All 31 December days explicitly accounted:
+    // - 3 Sundays (Dec 6, 13, 20) weeklyOff -> 0 payable
+    // - Dec 25 Holiday -> 0 payable when countHolidaysAsPayable=false (+1d when true)
+    // - Dec 26 Half Day -> 0.5 payable
+    // - Dec 27 Paid Leave -> 1.0 payable (countPaidLeaveAsPayable=true)
+    // - Dec 28 Unpaid Leave -> 0.0 payable
+    // - Dec 29 Absent -> 0.0 payable
+    // - Remaining 23 weekdays PRESENT -> 23.0 payable
+    const excluded = new Set([
+      '2026-12-06',
+      '2026-12-13',
+      '2026-12-20',
+      '2026-12-25',
+      '2026-12-26',
+      '2026-12-27',
+      '2026-12-28',
+      '2026-12-29',
+    ]);
+    const cleanRecords: AttendanceRecord[] = [
+      ...decDates.filter((d) => !excluded.has(d)).map((d) => attRec(d, 'PRESENT')), // 23.0 payable
+      attRec('2026-12-26', 'HALF_DAY'), // +0.5 payable
+      attRec('2026-12-27', 'LEAVE', 'lr-paid'), // +1.0 payable
+      attRec('2026-12-28', 'LEAVE', 'lr-unpaid'), // +0.0 payable
+      attRec('2026-12-29', 'ABSENT'), // +0.0 payable
+      attRec('2026-12-25', 'HOLIDAY'), // +0.0 unless holiday payable enabled
     ];
 
-    const summary = summarizeAttendanceForPayroll({
+    const unpaidHolidaysSummary = summarizeAttendanceForPayroll({
       periodDates: decDates,
       joiningDate: emp.joiningDate,
       terminationDate: null,
-      records,
+      records: cleanRecords,
       paidLeaveRequestIds: new Set(['lr-paid']),
       weeklyOffDays: [0],
       holidayDates: new Set(['2026-12-25']),
       policy: basePolicy,
     });
+
+    // 23 PRESENT + 0.5 HALF_DAY + 1 PAID_LEAVE = 24.5 payable days (49 half-days)
+    expect(unpaidHolidaysSummary.presentDays).toBe(23);
+    expect(unpaidHolidaysSummary.halfDays).toBe(1);
+    expect(unpaidHolidaysSummary.paidLeaveDaysHalf).toBe(2);
+    expect(unpaidHolidaysSummary.unpaidLeaveDaysHalf).toBe(2);
+    expect(unpaidHolidaysSummary.absentDays).toBe(1);
+    expect(unpaidHolidaysSummary.holidayDays).toBe(1);
+    expect(unpaidHolidaysSummary.weeklyOffsCount).toBe(3);
+    expect(unpaidHolidaysSummary.payableDaysHalf).toBe(49);
+
+    // With countHolidaysAsPayable = true -> Dec 25 holiday adds +1.0 day (51 half-days)
+    const paidHolidaySummary = summarizeAttendanceForPayroll({
+      periodDates: decDates,
+      joiningDate: emp.joiningDate,
+      terminationDate: null,
+      records: cleanRecords,
+      paidLeaveRequestIds: new Set(['lr-paid']),
+      weeklyOffDays: [0],
+      holidayDates: new Set(['2026-12-25']),
+      policy: { ...basePolicy, countHolidaysAsPayable: true },
+    });
+    expect(paidHolidaySummary.payableDaysHalf).toBe(51);
 
     const advances: EmployeeAdvance[] = [
       {
@@ -273,14 +339,14 @@ describe('Phase 6 Unit: Payroll Calculator, Divisors, Leaves, Overtime, Advances
         employeeId: 'emp-1',
         currency: 'INR',
         principalAmountMinor: 1000000n,
-        installmentAmountMinor: 250000n, // 2,500 INR
+        installmentAmountMinor: 250000n, // ₹2,500
         remainingBalanceMinor: 500000n,
         reason: 'Festival advance',
         status: 'REPAYING',
         approvedByUserId: 'u-1',
         approvedAt: new Date(),
-        disbursedAt: new Date(),
         disbursementRef: 'REF-1',
+        disbursedAt: new Date(),
         version: 1,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -308,10 +374,10 @@ describe('Phase 6 Unit: Payroll Calculator, Divisors, Leaves, Overtime, Advances
     const calc = calculateEmployeePayrollEntry({
       payrollEntryId: 'entry-1',
       employee: emp,
-      salaryPackage: pkg,
+      salaryPackage: pkg30kWithPf, // ₹30,000 -> ₹1,000/day
       componentsById: components,
       policy: basePolicy,
-      attendance: summary,
+      attendance: unpaidHolidaysSummary, // 24.5 payable days -> ₹24,500 attendance salary
       eligibleAdvances: advances,
       alreadyDeductedAdvanceIds: new Set(['adv-dup']),
       manualAdjustments: [
@@ -321,56 +387,20 @@ describe('Phase 6 Unit: Payroll Calculator, Divisors, Leaves, Overtime, Advances
       generateId: () => `li-${seq++}`,
     });
 
-    // Gross Earnings = Basic (2,000,000) + HRA (1,000,000) + OT (37,500) + Bonus (500,000) = 3,537,500 paise
-    expect(calc.grossEarningsMinor).toBe(3537500n);
+    // Monthly ₹30,000 -> Daily ₹1,000 -> Attendance Salary = 24.5 * ₹1,000 = ₹24,500 (2,450,000 paise)
+    expect(calc.dailySalaryMinor).toBe(100000n);
+    expect(calc.attendanceSalaryMinor).toBe(2450000n);
+    expect(calc.bonusMinor).toBe(500000n);
+    expect(calc.grossEarningsMinor).toBe(2950000n); // 24,500 + 5,000 bonus
 
-    // Deductions = PF (200,000) + LOP Absence & Unpaid Leave (200,000) + Half Day (50,000) + Late Penalty (50,000) + Canteen (20,000) + Advance (250,000, adv-dup skipped!)
+    // Deductions = PF (200,000) + Canteen (20,000) + Advance (250,000) = 470,000 paise
     expect(calc.advanceDeductedMinor).toBe(250000n);
-    expect(calc.totalDeductionsMinor).toBe(770000n);
+    expect(calc.otherDeductionsMinor).toBe(220000n);
+    expect(calc.totalDeductionsMinor).toBe(470000n);
     expect(calc.warnings).toContain('Skipped duplicate advance deduction for adv-dup.');
 
     // Strict identity: Net Payable = Gross Earnings - Total Deductions
-    expect(calc.netPayMinor).toBe(calc.grossEarningsMinor - calc.totalDeductionsMinor);
-    expect(calc.netPayMinor).toBe(2767500n);
-  });
-
-  it('prorates base salary components when an employee joins mid-month', () => {
-    const dec = buildPeriodBounds(2026, 12); // 31 calendar days
-    const decDates = enumeratePeriodDates(dec.periodStart, dec.periodEnd);
-    const midMonthJoiner: Employee = {
-      ...emp,
-      joiningDate: asLocalDate('2026-12-17'), // Employed Dec 17..31 = 15 days out of 31
-    };
-
-    const summary = summarizeAttendanceForPayroll({
-      periodDates: decDates,
-      joiningDate: midMonthJoiner.joiningDate,
-      terminationDate: null,
-      records: [],
-      paidLeaveRequestIds: new Set(),
-      weeklyOffDays: [0],
-      holidayDates: new Set(),
-      policy: basePolicy,
-    });
-
-    expect(summary.employedDaysHalf).toBe(30); // 15 days * 2
-    let seq = 1;
-    const calc = calculateEmployeePayrollEntry({
-      payrollEntryId: 'entry-mid',
-      employee: midMonthJoiner,
-      salaryPackage: pkg,
-      componentsById: components,
-      policy: basePolicy,
-      attendance: summary,
-      eligibleAdvances: [],
-      alreadyDeductedAdvanceIds: new Set(),
-      generateId: () => `li-${seq++}`,
-    });
-
-    // Basic prorated 15/31 of 2,000,000 = 967,742, HRA prorated 15/31 of 1,000,000 = 483,871, PF is non-prorated = 200,000
-    expect(calc.grossEarningsMinor).toBe(1451613n);
-    expect(calc.totalDeductionsMinor).toBe(200000n);
-    expect(calc.netPayMinor).toBe(1251613n);
+    expect(calc.netPayMinor).toBe(2480000n);
   });
 
   it('derives PENDING, PARTIAL, and PAID settlement statuses and generates valid PDF binary slips', () => {
@@ -384,9 +414,9 @@ describe('Phase 6 Unit: Payroll Calculator, Divisors, Leaves, Overtime, Advances
       year: 2026,
       month: 12,
       currency: 'INR',
-      grossEarningsMinor: 3537500,
-      totalDeductionsMinor: 770000,
-      netPayMinor: 2767500,
+      grossEarningsMinor: 3150000,
+      totalDeductionsMinor: 470000,
+      netPayMinor: 2680000,
       issuedAt: '2026-12-31T10:00:00.000Z',
       snapshot: {
         companyName: 'Bhawani Auto Parts Pvt. Ltd.',
@@ -394,9 +424,10 @@ describe('Phase 6 Unit: Payroll Calculator, Divisors, Leaves, Overtime, Advances
         employeeCode: 'BAP-002',
         departmentName: 'Operations',
         designationTitle: 'Technician',
-        payableDaysHalf: 55,
-        lopDaysHalf: 5,
-        overtimeMinutes: 120,
+        monthlySalaryMinor: 3000000,
+        dailySalaryMinor: 100000,
+        payableDaysHalf: 53,
+        lopDaysHalf: 7,
         divisorDays: 30,
         lineItems: [
           { code: 'BASIC', name: 'Basic Salary', category: 'EARNING', amountMinor: 2000000 },

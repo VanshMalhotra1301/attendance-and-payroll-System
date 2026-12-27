@@ -31,7 +31,6 @@ import {
   type UnitOfWork,
 } from '@shared/persistence';
 import type { AuditRecorder } from '@modules/audit/application/audit.service';
-import type { WorkShift } from '@modules/company/domain/company';
 import type { CompanyStructureRepository } from '@modules/company/repository/company.repository';
 import type { Employee } from '@modules/employee/domain/employee';
 import type { EmployeeRepository } from '@modules/employee/repository/employee.repository';
@@ -42,14 +41,12 @@ import type {
   AttendanceRecord,
   AttendanceRegularizationRequest,
   AttendanceStatus,
-  PunchSource,
 } from '../domain/attendance';
 import {
   enumerateMonthDates,
-  evaluateCompleteAttendanceDay,
+  evaluateDayWisePunch,
   getLocalDateDayOfWeek,
-  resolveAttendanceDateForPunch,
-  toLocalDateInTimezone,
+  resolveDayWiseAttendanceDate,
 } from '../domain/attendance-evaluator';
 import type { AttendanceRepository } from '../repository/attendance.repository';
 import type { QrTokenPort } from './ports';
@@ -87,7 +84,7 @@ export class AttendanceService {
       throw new AppError('FORBIDDEN', 'No employee profile is linked to this account.');
     }
 
-    const [result, employeesPage] = await Promise.all([
+    const [result, empMap] = await Promise.all([
       this.attendanceRepo.listRecords(
         ctx,
         {
@@ -96,33 +93,30 @@ export class AttendanceService {
           toDate: query.toDate,
           status: query.status,
         },
-        { page: 1, pageSize: 1000 },
+        pagination,
       ),
-      this.employeeRepo.list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 }),
+      effectiveEmployeeId
+        ? this.employeeRepo
+            .findById(ctx, effectiveEmployeeId)
+            .then((e) => new Map(e ? [[e.id, e]] : []))
+        : this.employeeRepo
+            .list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 })
+            .then((res) => new Map(res.items.map((e) => [e.id, e]))),
     ]);
 
-    const empMap = new Map(employeesPage.items.map((e) => [e.id, e]));
-    const sorted = [...result.items].sort((a, b) => {
-      if (a.attendanceDate !== b.attendanceDate) {
-        return a.attendanceDate < b.attendanceDate ? 1 : -1;
-      }
-      const ea = empMap.get(a.employeeId)?.employeeCode ?? '';
-      const eb = empMap.get(b.employeeId)?.employeeCode ?? '';
-      return ea.localeCompare(eb);
-    });
-
-    const total = sorted.length;
-    const offset = (pagination.page - 1) * pagination.pageSize;
-    const slice = sorted.slice(offset, offset + pagination.pageSize);
-
     return buildPaginatedResult(
-      slice.map((r) => this.toRecordDto(r, empMap.get(r.employeeId))),
-      total,
-      pagination.page,
-      pagination.pageSize,
+      result.items.map((r) => this.toRecordDto(r, empMap.get(r.employeeId))),
+      result.totalItems,
+      result.page,
+      result.pageSize,
     );
   }
 
+  /**
+   * Day-wise punch recording.
+   * Multiple check-in/check-out events update informational timestamps on the single daily AttendanceRecord
+   * and NEVER increase attendance days or trigger shift-based late/overtime logic.
+   */
   async recordPunch(
     ctx: OrgContext,
     input: RecordPunchRequest,
@@ -155,13 +149,8 @@ export class AttendanceService {
     }
 
     const now = this.clock.now();
-    const { shift, timeZone } = await this.resolveShiftAndTimezone(ctx, employee, now);
-    const attendanceDate = resolveAttendanceDateForPunch({
-      punchType: input.punchType,
-      occurredAtUtc: now,
-      timeZone,
-      shift,
-    });
+    const { timeZone } = await this.resolveOrganisationSchedule(ctx, employee);
+    const attendanceDate = resolveDayWiseAttendanceDate(now, timeZone);
 
     const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, attendanceDate);
     if (locked) {
@@ -171,9 +160,6 @@ export class AttendanceService {
       );
     }
 
-    const holidays = await this.companyRepo.listHolidaysInRange(ctx, attendanceDate, attendanceDate);
-    const isHoliday = holidays.some((h) => h.holidayDate === attendanceDate && !h.isOptional);
-
     let savedRecord!: AttendanceRecord;
     await this.uow.runInOrgTransaction(ctx, async (tx) => {
       const existing = await this.attendanceRepo.findRecordByEmployeeDate(
@@ -182,44 +168,19 @@ export class AttendanceService {
         attendanceDate,
       );
 
-      if (existing?.status === 'ON_LEAVE' && existing.leaveRequestId) {
+      if (existing?.status === 'LEAVE' && existing.leaveRequestId) {
         throw new AppError(
           'BUSINESS_RULE_VIOLATION',
           `Cannot record self punch on ${attendanceDate}: approved leave is active.`,
         );
       }
 
-      if (input.punchType === 'CHECK_IN' && existing?.firstCheckInUtc) {
-        throw new AppError(
-          'CONFLICT',
-          `Check-in has already been recorded for ${attendanceDate}.`,
-        );
-      }
-
-      if (input.punchType === 'CHECK_OUT') {
-        if (!existing?.firstCheckInUtc) {
-          throw new AppError(
-            'BUSINESS_RULE_VIOLATION',
-            'Please record check-in before recording check-out.',
-          );
-        }
-        if (now.getTime() < existing.firstCheckInUtc.getTime()) {
-          throw new AppError('VALIDATION_ERROR', 'Check-out time cannot precede check-in time.');
-        }
-      }
-
-      const firstCheckInUtc =
-        input.punchType === 'CHECK_IN' ? now : (existing?.firstCheckInUtc ?? null);
-      const lastCheckOutUtc =
-        input.punchType === 'CHECK_OUT' ? now : (existing?.lastCheckOutUtc ?? null);
-
-      const evaluated = evaluateCompleteAttendanceDay({
-        attendanceDate,
-        firstCheckInUtc,
-        lastCheckOutUtc,
-        shift,
-        timeZone,
-        isHoliday,
+      const evaluated = evaluateDayWisePunch({
+        punchType: input.punchType,
+        occurredAtUtc: now,
+        existingFirstCheckInUtc: existing?.firstCheckInUtc ?? null,
+        existingLastCheckOutUtc: existing?.lastCheckOutUtc ?? null,
+        existingStatus: existing?.status ?? null,
       });
 
       const recordId = existing?.id ?? this.ids.nextId();
@@ -227,14 +188,9 @@ export class AttendanceService {
         id: recordId,
         employeeId: employee.id,
         attendanceDate,
-        shiftId: existing?.shiftId ?? shift.id,
         status: evaluated.status,
-        firstCheckInUtc,
-        lastCheckOutUtc,
-        workedMinutes: evaluated.workedMinutes,
-        breakMinutes: evaluated.breakMinutes,
-        lateMinutes: evaluated.lateMinutes,
-        overtimeMinutes: evaluated.overtimeMinutes,
+        firstCheckInUtc: evaluated.firstCheckInUtc,
+        lastCheckOutUtc: evaluated.lastCheckOutUtc,
         isRegularized: existing?.isRegularized ?? false,
         regularizationId: existing?.regularizationId ?? null,
         leaveRequestId: existing?.leaveRequestId ?? null,
@@ -273,9 +229,6 @@ export class AttendanceService {
             punchType: input.punchType,
             source: input.source,
             status: savedRecord.status,
-            lateMinutes: savedRecord.lateMinutes,
-            workedMinutes: savedRecord.workedMinutes,
-            overtimeMinutes: savedRecord.overtimeMinutes,
             timezone: timeZone,
           },
         },
@@ -305,7 +258,7 @@ export class AttendanceService {
     await this.audit.record(ctx, {
       module: 'ATTENDANCE',
       action: 'ATTENDANCE_QR_GENERATED',
-      entityType: 'WorkShift',
+      entityType: 'OrganisationSettings',
       entityId: input.branchId ?? null,
       afterJson: {
         branchId: input.branchId ?? null,
@@ -347,13 +300,8 @@ export class AttendanceService {
         throw new AppError('NOT_FOUND', 'Linked employee record not found.');
       }
       const now = this.clock.now();
-      const { shift, timeZone } = await this.resolveShiftAndTimezone(ctx, employee, now);
-      const localDate = resolveAttendanceDateForPunch({
-        punchType: 'CHECK_IN',
-        occurredAtUtc: now,
-        timeZone,
-        shift,
-      });
+      const { timeZone } = await this.resolveOrganisationSchedule(ctx, employee);
+      const localDate = resolveDayWiseAttendanceDate(now, timeZone);
       const existing = await this.attendanceRepo.findRecordByEmployeeDate(ctx, employee.id, localDate);
       resolvedPunchType = existing?.firstCheckInUtc && !existing.lastCheckOutUtc ? 'CHECK_OUT' : 'CHECK_IN';
     }
@@ -393,18 +341,10 @@ export class AttendanceService {
 
     const employee = await this.employeeRepo.findById(ctx, input.employeeId);
     if (!employee) {
-      throw new AppError('NOT_FOUND', 'Employee not found in this company.');
+      throw new AppError('NOT_FOUND', 'Employee not found in Bhawani Auto Parts.');
     }
 
     const now = this.clock.now();
-    const { shift, timeZone } = await this.resolveShiftAndTimezone(
-      ctx,
-      employee,
-      now,
-      attendanceDate,
-      input.shiftId,
-    );
-
     const firstCheckInUtc =
       input.firstCheckInUtc !== undefined
         ? input.firstCheckInUtc
@@ -430,92 +370,39 @@ export class AttendanceService {
         attendanceDate,
       );
 
-      const mergedIn = firstCheckInUtc !== undefined ? firstCheckInUtc : (existing?.firstCheckInUtc ?? null);
-      const mergedOut = lastCheckOutUtc !== undefined ? lastCheckOutUtc : (existing?.lastCheckOutUtc ?? null);
-
-      const calculated =
-        mergedIn || mergedOut
-          ? evaluateCompleteAttendanceDay({
-              attendanceDate,
-              firstCheckInUtc: mergedIn,
-              lastCheckOutUtc: mergedOut,
-              shift,
-              timeZone,
-            })
-          : null;
-
-      const defaultWorked =
-        input.status === 'PRESENT' || input.status === 'LATE'
-          ? shift.fullDayThresholdMinutes
-          : input.status === 'HALF_DAY'
-            ? shift.halfDayThresholdMinutes
-            : 0;
-
-      const workedMinutes = input.workedMinutes ?? calculated?.workedMinutes ?? defaultWorked;
-      const breakMinutes = input.breakMinutes ?? calculated?.breakMinutes ?? 0;
-      const lateMinutes =
-        input.lateMinutes ??
-        (input.status === 'ABSENT' ||
-        input.status === 'ON_LEAVE' ||
-        input.status === 'HOLIDAY' ||
-        input.status === 'WEEKLY_OFF'
-          ? 0
-          : (calculated?.lateMinutes ?? 0));
-      const overtimeMinutes =
-        input.overtimeMinutes ??
-        (input.status === 'ABSENT' ||
-        input.status === 'ON_LEAVE' ||
-        input.status === 'HOLIDAY' ||
-        input.status === 'WEEKLY_OFF'
-          ? 0
-          : (calculated?.overtimeMinutes ?? 0));
-
       savedRecord = {
         id: existing?.id ?? this.ids.nextId(),
         employeeId: employee.id,
         attendanceDate,
-        shiftId: input.shiftId ?? existing?.shiftId ?? shift.id,
         status: input.status,
-        firstCheckInUtc: mergedIn,
-        lastCheckOutUtc: mergedOut,
-        workedMinutes,
-        breakMinutes,
-        lateMinutes,
-        overtimeMinutes,
+        firstCheckInUtc:
+          firstCheckInUtc !== undefined ? firstCheckInUtc : (existing?.firstCheckInUtc ?? null),
+        lastCheckOutUtc:
+          lastCheckOutUtc !== undefined ? lastCheckOutUtc : (existing?.lastCheckOutUtc ?? null),
         isRegularized: existing?.isRegularized ?? false,
         regularizationId: existing?.regularizationId ?? null,
         leaveRequestId: existing?.leaveRequestId ?? null,
         source: 'ADMIN_OVERRIDE',
-        notes: input.notes ?? existing?.notes ?? 'Manual admin attendance entry',
+        notes: input.notes ?? existing?.notes ?? 'Manual day-wise entry',
         version: existing ? existing.version + 1 : 1,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };
 
       await this.attendanceRepo.saveRecord(ctx, savedRecord, existing?.version, tx);
-
       await this.audit.record(
         ctx,
         {
           action: existing ? 'ATTENDANCE_MANUAL_UPDATED' : 'ATTENDANCE_MANUAL_CREATED',
           entityType: 'AttendanceRecord',
           entityId: savedRecord.id,
-          beforeJson: existing
-            ? {
-                status: existing.status,
-                workedMinutes: existing.workedMinutes,
-                lateMinutes: existing.lateMinutes,
-                overtimeMinutes: existing.overtimeMinutes,
-              }
-            : null,
+          beforeJson: existing ? { status: existing.status } : null,
           afterJson: {
             employeeId: employee.id,
             attendanceDate,
             status: savedRecord.status,
-            workedMinutes: savedRecord.workedMinutes,
-            lateMinutes: savedRecord.lateMinutes,
-            overtimeMinutes: savedRecord.overtimeMinutes,
             source: 'ADMIN_OVERRIDE',
+            notes: savedRecord.notes,
           },
         },
         tx,
@@ -555,9 +442,14 @@ export class AttendanceService {
       seenIds.add(entry.employeeId);
     }
 
-    const employees = await Promise.all(
-      input.entries.map((e) => this.employeeRepo.findById(ctx, e.employeeId)),
-    );
+    const [employees, existingDateRecordsPage] = await Promise.all([
+      Promise.all(input.entries.map((e) => this.employeeRepo.findById(ctx, e.employeeId))),
+      this.attendanceRepo.listRecords(
+        ctx,
+        { fromDate: attendanceDate, toDate: attendanceDate },
+        { page: 1, pageSize: 1000 },
+      ),
+    ]);
     const employeeById = new Map<string, Employee>();
     employees.forEach((emp, idx) => {
       if (!emp) {
@@ -565,6 +457,7 @@ export class AttendanceService {
       }
       employeeById.set(emp.id, emp);
     });
+    const existingByEmp = new Map(existingDateRecordsPage.items.map((r) => [r.employeeId, r]));
 
     const now = this.clock.now();
     let createdCount = 0;
@@ -575,12 +468,7 @@ export class AttendanceService {
     await this.uow.runInOrgTransaction(ctx, async (tx) => {
       for (const entry of input.entries) {
         const emp = employeeById.get(entry.employeeId)!;
-        const { shift } = await this.resolveShiftAndTimezone(ctx, emp, now, attendanceDate);
-        const existing = await this.attendanceRepo.findRecordByEmployeeDate(
-          ctx,
-          emp.id,
-          attendanceDate,
-        );
+        const existing = existingByEmp.get(emp.id) ?? null;
 
         if (existing && !input.overwriteExisting) {
           skippedCount++;
@@ -589,30 +477,18 @@ export class AttendanceService {
         }
 
         const status = entry.status ?? input.status;
-        const defaultWorked =
-          status === 'PRESENT' || status === 'LATE'
-            ? shift.fullDayThresholdMinutes
-            : status === 'HALF_DAY'
-              ? shift.halfDayThresholdMinutes
-              : 0;
-
         const record: AttendanceRecord = {
           id: existing?.id ?? this.ids.nextId(),
           employeeId: emp.id,
           attendanceDate,
-          shiftId: existing?.shiftId ?? shift.id,
           status,
           firstCheckInUtc: existing?.firstCheckInUtc ?? null,
           lastCheckOutUtc: existing?.lastCheckOutUtc ?? null,
-          workedMinutes: entry.workedMinutes ?? defaultWorked,
-          breakMinutes: existing?.breakMinutes ?? 0,
-          lateMinutes: status === 'PRESENT' || status === 'ABSENT' ? 0 : (existing?.lateMinutes ?? 0),
-          overtimeMinutes: existing?.overtimeMinutes ?? 0,
           isRegularized: existing?.isRegularized ?? false,
           regularizationId: existing?.regularizationId ?? null,
           leaveRequestId: existing?.leaveRequestId ?? null,
           source: 'BULK_MARK',
-          notes: entry.notes ?? input.notes ?? existing?.notes ?? 'Bulk attendance marking',
+          notes: entry.notes ?? input.notes ?? existing?.notes ?? 'Bulk day-wise marking',
           version: existing ? existing.version + 1 : 1,
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
@@ -627,7 +503,6 @@ export class AttendanceService {
       await this.audit.record(
         ctx,
         {
-          module: 'ATTENDANCE',
           action: 'ATTENDANCE_BULK_MARKED',
           entityType: 'AttendanceRecord',
           entityId: null,
@@ -638,7 +513,6 @@ export class AttendanceService {
             createdCount,
             updatedCount,
             skippedCount,
-            totalRequested: input.entries.length,
           },
         },
         tx,
@@ -679,13 +553,6 @@ export class AttendanceService {
       throw new AppError('NOT_FOUND', 'Employee not found.');
     }
     const now = this.clock.now();
-    const { shift, timeZone } = await this.resolveShiftAndTimezone(
-      ctx,
-      emp,
-      now,
-      existing.attendanceDate,
-      existing.shiftId,
-    );
 
     const firstIn =
       input.firstCheckInUtc !== undefined
@@ -704,26 +571,11 @@ export class AttendanceService {
       throw new AppError('VALIDATION_ERROR', 'Check-out time cannot precede check-in time.');
     }
 
-    const calculated =
-      firstIn || lastOut
-        ? evaluateCompleteAttendanceDay({
-            attendanceDate: existing.attendanceDate,
-            firstCheckInUtc: firstIn,
-            lastCheckOutUtc: lastOut,
-            shift,
-            timeZone,
-          })
-        : null;
-
     const updated: AttendanceRecord = {
       ...existing,
       status: input.status,
       firstCheckInUtc: firstIn,
       lastCheckOutUtc: lastOut,
-      workedMinutes: input.workedMinutes ?? calculated?.workedMinutes ?? existing.workedMinutes,
-      breakMinutes: calculated?.breakMinutes ?? existing.breakMinutes,
-      lateMinutes: calculated?.lateMinutes ?? existing.lateMinutes,
-      overtimeMinutes: calculated?.overtimeMinutes ?? existing.overtimeMinutes,
       source: 'ADMIN_OVERRIDE',
       notes: input.notes,
       version: existing.version + 1,
@@ -738,15 +590,9 @@ export class AttendanceService {
           action: 'ATTENDANCE_ADMIN_OVERRIDE',
           entityType: 'AttendanceRecord',
           entityId: updated.id,
-          beforeJson: {
-            status: existing.status,
-            workedMinutes: existing.workedMinutes,
-            lateMinutes: existing.lateMinutes,
-          },
+          beforeJson: { status: existing.status },
           afterJson: {
             status: updated.status,
-            workedMinutes: updated.workedMinutes,
-            lateMinutes: updated.lateMinutes,
             notes: input.notes,
           },
         },
@@ -867,7 +713,7 @@ export class AttendanceService {
       throw new AppError('FORBIDDEN', 'No employee profile is linked to this account.');
     }
 
-    const [requestsPage, employeesPage] = await Promise.all([
+    const [requestsPage, empMap] = await Promise.all([
       this.attendanceRepo.listRegularizations(
         ctx,
         {
@@ -876,10 +722,15 @@ export class AttendanceService {
         },
         { page: 1, pageSize: 500 },
       ),
-      this.employeeRepo.list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 }),
+      effectiveEmployeeId
+        ? this.employeeRepo
+            .findById(ctx, effectiveEmployeeId)
+            .then((e) => new Map(e ? [[e.id, e]] : []))
+        : this.employeeRepo
+            .list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 })
+            .then((res) => new Map(res.items.map((e) => [e.id, e]))),
     ]);
 
-    const empMap = new Map(employeesPage.items.map((e) => [e.id, e]));
     return [...requestsPage.items]
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .map((r) => this.toRegularizationDto(r, empMap.get(r.employeeId)));
@@ -914,13 +765,6 @@ export class AttendanceService {
     }
 
     const now = this.clock.now();
-    const { shift, timeZone } = await this.resolveShiftAndTimezone(
-      ctx,
-      employee,
-      now,
-      req.attendanceDate,
-    );
-
     const updatedReq: AttendanceRegularizationRequest = {
       ...req,
       status: input.decision,
@@ -941,27 +785,14 @@ export class AttendanceService {
         const firstIn = req.requestedCheckInUtc ?? existingRecord?.firstCheckInUtc ?? null;
         const lastOut = req.requestedCheckOutUtc ?? existingRecord?.lastCheckOutUtc ?? null;
 
-        const evaluated = evaluateCompleteAttendanceDay({
-          attendanceDate: req.attendanceDate,
-          firstCheckInUtc: firstIn,
-          lastCheckOutUtc: lastOut,
-          shift,
-          timeZone,
-        });
-
         const recordId = existingRecord?.id ?? this.ids.nextId();
         const savedRecord: AttendanceRecord = {
           id: recordId,
           employeeId: employee.id,
           attendanceDate: req.attendanceDate,
-          shiftId: existingRecord?.shiftId ?? shift.id,
-          status: evaluated.status,
+          status: 'PRESENT',
           firstCheckInUtc: firstIn,
           lastCheckOutUtc: lastOut,
-          workedMinutes: evaluated.workedMinutes,
-          breakMinutes: evaluated.breakMinutes,
-          lateMinutes: evaluated.lateMinutes,
-          overtimeMinutes: evaluated.overtimeMinutes,
           isRegularized: true,
           regularizationId: req.id,
           leaveRequestId: existingRecord?.leaveRequestId ?? null,
@@ -986,16 +817,11 @@ export class AttendanceService {
             action: 'ATTENDANCE_REGULARIZATION_APPROVED',
             entityType: 'AttendanceRegularizationRequest',
             entityId: req.id,
-            beforeJson: existingRecord
-              ? { status: existingRecord.status, workedMinutes: existingRecord.workedMinutes }
-              : null,
+            beforeJson: existingRecord ? { status: existingRecord.status } : null,
             afterJson: {
               attendanceRecordId: recordId,
               attendanceDate: req.attendanceDate,
               status: savedRecord.status,
-              workedMinutes: savedRecord.workedMinutes,
-              lateMinutes: savedRecord.lateMinutes,
-              overtimeMinutes: savedRecord.overtimeMinutes,
               source: 'REGULARIZATION',
             },
           },
@@ -1057,15 +883,15 @@ export class AttendanceService {
 
     const employee = await this.employeeRepo.findById(ctx, targetEmployeeId);
     if (!employee) {
-      throw new AppError('NOT_FOUND', 'Employee not found in this company.');
+      throw new AppError('NOT_FOUND', 'Employee not found.');
     }
 
     const monthDates = enumerateMonthDates(query.year, query.month);
     const fromDate = monthDates[0]!;
     const toDate = monthDates[monthDates.length - 1]!;
 
-    const [{ shift, timeZone }, holidays, recordsPage] = await Promise.all([
-      this.resolveShiftAndTimezone(ctx, employee, this.clock.now(), fromDate),
+    const [{ weeklyOffDays, timeZone }, holidays, recordsPage] = await Promise.all([
+      this.resolveOrganisationSchedule(ctx, employee),
       this.companyRepo.listHolidaysInRange(ctx, fromDate, toDate),
       this.attendanceRepo.listRecords(
         ctx,
@@ -1079,21 +905,17 @@ export class AttendanceService {
 
     const summary = {
       present: 0,
-      late: 0,
       halfDay: 0,
       absent: 0,
-      onLeave: 0,
+      leave: 0,
       holiday: 0,
       weeklyOff: 0,
-      missedPunch: 0,
-      totalWorkedMinutes: 0,
-      totalOvertimeMinutes: 0,
-      totalLateMinutes: 0,
+      payableDays: 0,
     };
 
     const days: CalendarDayDto[] = monthDates.map((dateStr, index) => {
       const dow = getLocalDateDayOfWeek(dateStr);
-      const isWeeklyOff = shift.weeklyOffDays.includes(dow);
+      const isWeeklyOff = weeklyOffDays.includes(dow);
       const holiday = holidayByDate.get(dateStr) ?? null;
       const isHoliday = Boolean(holiday && !holiday.isOptional);
       const rec = recordByDate.get(dateStr);
@@ -1101,41 +923,30 @@ export class AttendanceService {
       let status: CalendarDayDto['status'] = 'UNMARKED';
       if (rec) {
         status = rec.status;
-        summary.totalWorkedMinutes += rec.workedMinutes;
-        summary.totalOvertimeMinutes += rec.overtimeMinutes;
-        summary.totalLateMinutes += rec.lateMinutes;
       } else if (isHoliday) {
         status = 'HOLIDAY';
-      } else if (isWeeklyOff) {
-        status = 'WEEKLY_OFF';
       }
 
       switch (status) {
         case 'PRESENT':
           summary.present++;
-          break;
-        case 'LATE':
-          summary.late++;
+          summary.payableDays += 1;
           break;
         case 'HALF_DAY':
           summary.halfDay++;
+          summary.payableDays += 0.5;
           break;
         case 'ABSENT':
           summary.absent++;
           break;
-        case 'ON_LEAVE':
-          summary.onLeave++;
+        case 'LEAVE':
+          summary.leave++;
           break;
         case 'HOLIDAY':
           summary.holiday++;
           break;
-        case 'WEEKLY_OFF':
-          summary.weeklyOff++;
-          break;
-        case 'MISSED_PUNCH':
-          summary.missedPunch++;
-          break;
-        default:
+        case 'UNMARKED':
+          if (isWeeklyOff) summary.weeklyOff++;
           break;
       }
 
@@ -1147,13 +958,10 @@ export class AttendanceService {
         isHoliday,
         holidayName: holiday?.name ?? null,
         status,
-        workedMinutes: rec?.workedMinutes ?? 0,
-        lateMinutes: rec?.lateMinutes ?? 0,
-        overtimeMinutes: rec?.overtimeMinutes ?? 0,
         firstCheckInUtc: rec?.firstCheckInUtc ? rec.firstCheckInUtc.toISOString() : null,
         lastCheckOutUtc: rec?.lastCheckOutUtc ? rec.lastCheckOutUtc.toISOString() : null,
         isRegularized: rec?.isRegularized ?? false,
-        source: (rec?.source ?? null) as PunchSource | null,
+        source: rec?.source ?? null,
         recordId: rec?.id ?? null,
       };
     });
@@ -1169,52 +977,17 @@ export class AttendanceService {
     };
   }
 
-  private async resolveShiftAndTimezone(
+  private async resolveOrganisationSchedule(
     ctx: OrgContext,
     employee: Employee,
-    refInstant: Date,
-    explicitDate?: LocalDateString,
-    explicitShiftId?: string,
-  ): Promise<{ shift: WorkShift; timeZone: string }> {
+  ): Promise<{ timeZone: string; weeklyOffDays: readonly number[] }> {
     const [settings, branch] = await Promise.all([
       this.companyRepo.getOrganisationSettings(),
       employee.branchId ? this.companyRepo.findBranchById(ctx, employee.branchId) : Promise.resolve(null),
     ]);
     const timeZone = branch?.timezone || settings?.timezone || ctx.orgTimezone || 'Asia/Kolkata';
-    const refDate = explicitDate ?? toLocalDateInTimezone(refInstant, timeZone);
-
-    let shift: WorkShift | null = null;
-    if (explicitShiftId) {
-      shift = await this.companyRepo.findWorkShiftById(ctx, explicitShiftId);
-    }
-    if (!shift) {
-      const assignment = await this.attendanceRepo.findActiveShiftAssignment(
-        ctx,
-        employee.id,
-        refDate,
-      );
-      if (assignment) {
-        shift = await this.companyRepo.findWorkShiftById(ctx, assignment.shiftId);
-      }
-    }
-    if (!shift && employee.defaultShiftId) {
-      shift = await this.companyRepo.findWorkShiftById(ctx, employee.defaultShiftId);
-    }
-    if (!shift) {
-      shift = await this.companyRepo.findDefaultWorkShift(ctx);
-    }
-    if (!shift) {
-      const allShifts = await this.companyRepo.listWorkShifts(ctx);
-      shift = allShifts[0] ?? null;
-    }
-    if (!shift) {
-      throw new AppError(
-        'VALIDATION_ERROR',
-        'No active work shift configured for this company or employee.',
-      );
-    }
-
-    return { shift, timeZone };
+    const weeklyOffDays = settings?.weeklyOffDays ?? [0];
+    return { timeZone, weeklyOffDays };
   }
 
   private toRecordDto(record: AttendanceRecord, employee?: Employee): AttendanceRecordDto {
@@ -1224,14 +997,9 @@ export class AttendanceService {
       employeeName: employee ? `${employee.firstName} ${employee.lastName}`.trim() : undefined,
       employeeCode: employee?.employeeCode,
       attendanceDate: record.attendanceDate,
-      shiftId: record.shiftId,
       status: record.status,
       firstCheckInUtc: record.firstCheckInUtc ? record.firstCheckInUtc.toISOString() : null,
       lastCheckOutUtc: record.lastCheckOutUtc ? record.lastCheckOutUtc.toISOString() : null,
-      workedMinutes: record.workedMinutes,
-      breakMinutes: record.breakMinutes,
-      lateMinutes: record.lateMinutes,
-      overtimeMinutes: record.overtimeMinutes,
       isRegularized: record.isRegularized,
       source: record.source ?? 'WEB',
       notes: record.notes,

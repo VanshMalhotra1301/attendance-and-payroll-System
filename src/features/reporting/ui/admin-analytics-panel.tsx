@@ -6,7 +6,6 @@ import {
   Activity,
   BarChart3,
   CalendarCheck,
-  Clock,
   FileSpreadsheet,
   RefreshCw,
   Users,
@@ -30,6 +29,7 @@ import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
 import { EmptyState } from '@components/ui/empty-state';
 import { Input } from '@components/ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@components/ui/table';
 import { useToast } from '@components/ui/toast';
 import { formatMoneyMinorClient } from '@features/payroll/ui/payslip-viewer-dialog';
 
@@ -76,9 +76,11 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
       {/* Header Control Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-foreground">Workforce Overview</h2>
+          <h2 className="text-base font-semibold text-foreground">
+            Attendance &amp; Fixed-30 Payroll Overview
+          </h2>
           <p className="text-xs text-muted-foreground">
-            Period: {analytics.year}-{String(analytics.month).padStart(2, '0')}
+            Period: {analytics.year}-{String(analytics.month).padStart(2, '0')} · Calendar Timezone: {analytics.timezone}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -131,15 +133,15 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
         <Card>
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
-              <CardDescription>Daily Presence ({analytics.asOfDate})</CardDescription>
+              <CardDescription>Today&apos;s Attendance ({analytics.asOfDate})</CardDescription>
               <CalendarCheck className="h-4 w-4 text-muted-foreground" />
             </div>
             <CardTitle className="text-2xl tabular-nums">
-              {kpis.presentCount + kpis.lateCount + kpis.halfDayCount}
+              {kpis.presentCount} Present
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground tabular-nums">
-            Present: {kpis.presentCount} · Absent: {kpis.absentCount} · Leave: {kpis.onLeaveCount}
+            Half: {kpis.halfDayCount} · Absent: {kpis.absentCount} · On Leave: {kpis.onLeaveCount}
           </CardContent>
         </Card>
 
@@ -151,8 +153,8 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
             </div>
             <CardTitle className="text-2xl tabular-nums">{kpis.monthlyAttendancePct}%</CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            Late: {kpis.lateCount} · Pending approvals: {kpis.pendingApprovalsCount}
+          <CardContent className="text-xs text-muted-foreground tabular-nums">
+            Present this month: {kpis.totalPresentDaysThisMonth}d · Approvals: {kpis.pendingApprovalsCount}
           </CardContent>
         </Card>
 
@@ -168,16 +170,24 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
                 : 'Restricted'}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {analytics.canViewPayrollMetrics ? (
-              <>
-                Latest Run Status:{' '}
-                <Badge variant="outline" className="ml-1 text-[10px]">
-                  {kpis.monthlyPayrollStatus}
-                </Badge>
-              </>
+          <CardContent className="text-xs text-muted-foreground tabular-nums">
+            {analytics.canViewPayrollMetrics &&
+            kpis.totalPayableSalaryMinor !== null &&
+            kpis.totalPaidSalaryMinor !== null ? (
+              <div className="space-y-0.5">
+                <div>
+                  Payable: {formatMoneyMinorClient(kpis.totalPayableSalaryMinor, analytics.currency)} · Paid:{' '}
+                  {formatMoneyMinorClient(kpis.totalPaidSalaryMinor, analytics.currency)}
+                </div>
+                <div>
+                  Status:{' '}
+                  <Badge variant="outline" className="ml-0.5 text-[10px]">
+                    {kpis.monthlyPayrollStatus}
+                  </Badge>
+                </div>
+              </div>
             ) : (
-              'Visible to Owner & Accounts Manager'
+              'Visible to Owner, Admin & Accounts Manager'
             )}
           </CardContent>
         </Card>
@@ -186,7 +196,7 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
               <CardDescription>Pending Salary Payments</CardDescription>
-              <Clock className="h-4 w-4 text-muted-foreground" />
+              <Wallet className="h-4 w-4 text-muted-foreground" />
             </div>
             <CardTitle className="text-2xl tabular-nums">
               {analytics.canViewPayrollMetrics && kpis.pendingSalaryPaymentsMinor !== null
@@ -198,7 +208,7 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
             {analytics.canViewPayrollMetrics &&
             kpis.pendingSalaryPaymentsCount !== null &&
             kpis.activeAdvancesOutstandingMinor !== null
-              ? `${kpis.pendingSalaryPaymentsCount} entries due · Advances due: ${formatMoneyMinorClient(kpis.activeAdvancesOutstandingMinor, analytics.currency)}`
+              ? `${kpis.pendingSalaryPaymentsCount} entries due · Advances: ${formatMoneyMinorClient(kpis.activeAdvancesOutstandingMinor, analytics.currency)}`
               : 'Authorised payroll role required'}
           </CardContent>
         </Card>
@@ -208,16 +218,16 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle>Attendance Trends</CardTitle>
+            <CardTitle>Day-Wise Attendance Trends</CardTitle>
             <CardDescription>
-              Daily distribution of Present, Late, Half-Day, Absent, and Leave statuses
+              Daily distribution of Present, Half-Day, Leave, Absent, and Holiday statuses
             </CardDescription>
           </CardHeader>
           <CardContent className="h-72">
             {analytics.attendanceTrends.length === 0 ? (
               <EmptyState
                 title="No attendance trends for selected month"
-                description="Mark attendance or select December 2026 to view daily attendance charts."
+                description="Mark attendance or change the selected date to inspect daily attendance charts."
               />
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -234,10 +244,10 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
                   />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <Bar dataKey="present" name="Present" stackId="att" fill="#10b981" radius={[2, 2, 0, 0]} />
-                  <Bar dataKey="late" name="Late" stackId="att" fill="#f59e0b" />
                   <Bar dataKey="halfDay" name="Half Day" stackId="att" fill="#eab308" />
-                  <Bar dataKey="onLeave" name="On Leave" stackId="att" fill="#3b82f6" />
+                  <Bar dataKey="leave" name="Leave" stackId="att" fill="#3b82f6" />
                   <Bar dataKey="absent" name="Absent" stackId="att" fill="#ef4444" />
+                  <Bar dataKey="holiday" name="Holiday" stackId="att" fill="#8b5cf6" />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -255,7 +265,7 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
             {!analytics.canViewPayrollMetrics ? (
               <EmptyState
                 title="Payroll Analytics Restricted"
-                description="Financial trends are only displayed to Owner and Accounts Manager roles."
+                description="Financial trends are only displayed to Owner, Admin, and Accounts Manager roles."
               />
             ) : analytics.payrollTrends.length === 0 ? (
               <EmptyState
@@ -307,6 +317,101 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
         </Card>
       </div>
 
+      {/* Employee-Wise Attendance Summary & Payable Salary Breakdown */}
+      <div className="grid gap-6 lg:grid-cols-12">
+        <Card className={analytics.canViewPayrollMetrics ? 'lg:col-span-6' : 'lg:col-span-12'}>
+          <CardHeader>
+            <CardTitle>Employee-Wise Attendance ({analytics.year}-{String(analytics.month).padStart(2, '0')})</CardTitle>
+            <CardDescription>Present, half-day, absent, leave &amp; payable days from calendar records</CardDescription>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            {analytics.employeeAttendanceSummary.length === 0 ? (
+              <EmptyState title="No employee attendance data" description="No attendance logged for this period yet." />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Employee</TableHead>
+                    <TableHead className="text-right">Present</TableHead>
+                    <TableHead className="text-right">Half</TableHead>
+                    <TableHead className="text-right">Absent</TableHead>
+                    <TableHead className="text-right">Leave</TableHead>
+                    <TableHead className="text-right">Payable</TableHead>
+                    <TableHead className="text-right">Att %</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {analytics.employeeAttendanceSummary.slice(0, 15).map((row) => (
+                    <TableRow key={row.employeeId}>
+                      <TableCell className="text-xs font-medium">
+                        {row.employeeCode} · {row.fullName}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-xs">{row.presentDays}</TableCell>
+                      <TableCell className="text-right tabular-nums text-xs">{row.halfDays}</TableCell>
+                      <TableCell className="text-right tabular-nums text-xs">{row.absentDays}</TableCell>
+                      <TableCell className="text-right tabular-nums text-xs">{row.leaveDays}</TableCell>
+                      <TableCell className="text-right tabular-nums text-xs font-semibold">{row.payableDays}d</TableCell>
+                      <TableCell className="text-right tabular-nums text-xs">{row.attendancePct}%</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+
+        {analytics.canViewPayrollMetrics && (
+          <Card className="lg:col-span-6">
+            <CardHeader>
+              <CardTitle>Employee-Wise Payable Salary (Fixed 30-Day Basis)</CardTitle>
+              <CardDescription>Daily rate = Monthly Fixed Salary / 30 · Live or finalized run register</CardDescription>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              {analytics.employeePayableSummary.length === 0 ? (
+                <EmptyState title="No salary summary yet" description="Assign salary packages or generate a payroll run." />
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Employee</TableHead>
+                      <TableHead className="text-right">Daily (/30)</TableHead>
+                      <TableHead className="text-right">Payable</TableHead>
+                      <TableHead className="text-right">Net Payable</TableHead>
+                      <TableHead className="text-right">Paid</TableHead>
+                      <TableHead className="text-right">Status</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {analytics.employeePayableSummary.slice(0, 15).map((row) => (
+                      <TableRow key={row.employeeId}>
+                        <TableCell className="text-xs font-medium">
+                          {row.employeeCode} · {row.fullName}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums text-xs">
+                          {formatMoneyMinorClient(row.dailySalaryMinor, analytics.currency)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums text-xs">{row.payableDays}d</TableCell>
+                        <TableCell className="text-right tabular-nums text-xs font-semibold">
+                          {formatMoneyMinorClient(row.netPayMinor, analytics.currency)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums text-xs">
+                          {formatMoneyMinorClient(row.paidMinor, analytics.currency)}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Badge variant={row.paymentStatus === 'PAID' ? 'success' : 'secondary'} className="text-[10px]">
+                            {row.paymentStatus}
+                          </Badge>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        )}
+      </div>
+
       {/* Department Headcount + Recent Activity Feed + Report Shortcuts */}
       <div className="grid gap-6 lg:grid-cols-12">
         <Card className="lg:col-span-5">
@@ -353,8 +458,6 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
                       ] as const)
                     : []),
                   ['LEAVE_SUMMARY', 'Leave Summary'],
-                  ['LATE_ARRIVALS', 'Late Arrivals'],
-                  ['OVERTIME', 'Overtime'],
                 ] as const).map(([code, label]) => (
                   <Link
                     key={code}

@@ -2,12 +2,10 @@ import type {
   BranchDto,
   CreateBranchRequest,
   CreateHolidayRequest,
-  CreateWorkShiftRequest,
   HolidayCalendarDto,
   HolidayDto,
   OrganisationSettingsDto,
   UpdateOrganisationSettingsRequest,
-  WorkShiftDto,
 } from '@shared/contracts';
 import {
   AppError,
@@ -26,7 +24,6 @@ import type {
   Holiday,
   HolidayCalendar,
   OrganisationSettings,
-  WorkShift,
 } from '../domain/company';
 import type { CompanyStructureRepository } from '../repository/company.repository';
 
@@ -435,101 +432,6 @@ export class CompanySettingsService {
     };
   }
 
-  async listShifts(ctx: OrgContext): Promise<WorkShiftDto[]> {
-    const shifts = await this.companyRepo.listWorkShifts(ctx);
-    return shifts.map((s) => this.toShiftDto(s));
-  }
-
-  async createShift(ctx: OrgContext, input: CreateWorkShiftRequest): Promise<WorkShiftDto> {
-    authorizePermission(ctx, 'org:structure:manage', 'Only authorised managers may configure work shifts.');
-
-    const existing = await this.companyRepo.listWorkShifts(ctx);
-    if (existing.some((s) => s.code === input.code)) {
-      throw new AppError('CONFLICT', `Work shift code "${input.code}" already exists.`);
-    }
-
-    const now = this.clock.now();
-    const shift: WorkShift = {
-      id: this.ids.nextId(),
-      name: input.name,
-      code: input.code,
-      startTimeMinutes: input.startTimeMinutes,
-      endTimeMinutes: input.endTimeMinutes,
-      isOvernight: input.isOvernight,
-      breakMinutes: input.breakMinutes,
-      graceLateMinutes: input.graceLateMinutes,
-      halfDayThresholdMinutes: input.halfDayThresholdMinutes,
-      fullDayThresholdMinutes: input.fullDayThresholdMinutes,
-      overtimeEligible: input.overtimeEligible,
-      overtimeThresholdMinutes: input.overtimeThresholdMinutes,
-      weeklyOffDays: [...new Set(input.weeklyOffDays)].sort((a, b) => a - b),
-      isDefault: input.isDefault,
-      isActive: true,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    await this.uow.runInOrgTransaction(ctx, async (tx) => {
-      if (input.isDefault) {
-        for (const old of existing.filter((s) => s.isDefault)) {
-          await this.companyRepo.saveWorkShift(ctx, { ...old, isDefault: false, updatedAt: now }, tx);
-        }
-      }
-      await this.companyRepo.saveWorkShift(ctx, shift, tx);
-      await this.audit.record(
-        ctx,
-        {
-          module: 'ORGANISATION',
-          action: 'WORK_SHIFT_CREATED',
-          entityType: 'WorkShift',
-          entityId: shift.id,
-          afterJson: { code: shift.code, name: shift.name, weeklyOffDays: shift.weeklyOffDays },
-        },
-        tx,
-      );
-    });
-
-    return this.toShiftDto(shift);
-  }
-
-  async updateShiftWeeklyOffs(
-    ctx: OrgContext,
-    shiftId: string,
-    weeklyOffDays: number[],
-  ): Promise<WorkShiftDto> {
-    authorizePermission(ctx, 'org:structure:manage', 'Only authorised managers may update weekly off schedules.');
-
-    const shift = await this.companyRepo.findWorkShiftById(ctx, shiftId);
-    if (!shift) {
-      throw new AppError('NOT_FOUND', 'Work shift not found.');
-    }
-
-    const normalized = [...new Set(weeklyOffDays)].sort((a, b) => a - b);
-    const updated: WorkShift = {
-      ...shift,
-      weeklyOffDays: normalized,
-      updatedAt: this.clock.now(),
-    };
-
-    await this.uow.runInOrgTransaction(ctx, async (tx) => {
-      await this.companyRepo.saveWorkShift(ctx, updated, tx);
-      await this.audit.record(
-        ctx,
-        {
-          module: 'ORGANISATION',
-          action: 'WORK_SHIFT_WEEKLY_OFF_UPDATED',
-          entityType: 'WorkShift',
-          entityId: shift.id,
-          beforeJson: { weeklyOffDays: shift.weeklyOffDays },
-          afterJson: { weeklyOffDays: normalized },
-        },
-        tx,
-      );
-    });
-
-    return this.toShiftDto(updated);
-  }
-
   private toSettingsDto(
     settings: OrganisationSettings,
     activeEmployeeCount: number,
@@ -565,26 +467,6 @@ export class CompanySettingsService {
       enforcePasswordReuseCount: settings.enforcePasswordReuseCount,
       requireMfaForOwner: settings.requireMfaForOwner,
       activeEmployeeCount,
-    };
-  }
-
-  private toShiftDto(s: WorkShift): WorkShiftDto {
-    return {
-      id: s.id,
-      name: s.name,
-      code: s.code,
-      startTimeMinutes: s.startTimeMinutes,
-      endTimeMinutes: s.endTimeMinutes,
-      isOvernight: s.isOvernight,
-      breakMinutes: s.breakMinutes,
-      graceLateMinutes: s.graceLateMinutes,
-      halfDayThresholdMinutes: s.halfDayThresholdMinutes,
-      fullDayThresholdMinutes: s.fullDayThresholdMinutes,
-      overtimeEligible: s.overtimeEligible,
-      overtimeThresholdMinutes: s.overtimeThresholdMinutes,
-      weeklyOffDays: [...s.weeklyOffDays],
-      isDefault: s.isDefault,
-      isActive: s.isActive,
     };
   }
 }

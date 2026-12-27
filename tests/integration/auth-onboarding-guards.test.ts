@@ -111,7 +111,6 @@ describe('Phase 3 & 9 Integration: Single-Org Auth, Role Onboarding & Centralize
     });
 
     const branches = await container.repositories.company.listBranches(hrPrincipal.ctx);
-    const shifts = await container.repositories.company.listWorkShifts(hrPrincipal.ctx);
 
     const created = await container.services.employee.createEmployee(hrPrincipal.ctx, {
       employeeCode: 'BAP-099',
@@ -119,7 +118,6 @@ describe('Phase 3 & 9 Integration: Single-Org Auth, Role Onboarding & Centralize
       lastName: 'Kapoor',
       workEmail: 'neha.kapoor@bhawaniauto.local',
       branchId: branches[0]!.id,
-      defaultShiftId: shifts[0]!.id,
       employmentType: 'FULL_TIME',
       joiningDate: '2026-12-17',
       userRole: 'EMPLOYEE',

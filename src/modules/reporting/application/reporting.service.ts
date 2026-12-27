@@ -12,10 +12,12 @@ import type { EmployeeRepository } from '@modules/employee/repository/employee.r
 import { computeAvailableHalfDays } from '@modules/leave/domain/leave';
 import type { LeaveRepository } from '@modules/leave/repository/leave.repository';
 import { derivePaymentSettlementStatus } from '@modules/payroll/domain/payroll';
+import { FIXED_DIVISOR_DAYS, roundScaledBigInt } from '@modules/payroll/domain/payroll-calculator';
 import type { PayrollRepository } from '@modules/payroll/repository/payroll.repository';
 import type {
   AdminAnalyticsDto,
   AnalyticsQuery,
+  EmployeePayableSummaryRowDto,
   ExportFormat,
   ReportChartPointDto,
   ReportColumnDto,
@@ -37,9 +39,12 @@ import {
 } from '@shared/kernel';
 import {
   buildAttendanceTrends,
+  buildEmployeeAttendanceOverview,
+  buildEmployeePayableSummary,
   buildPayrollTrends,
   computeDailyAttendanceSnapshot,
   computeMonthlyAttendancePercentage,
+  computeTotalPresentDaysThisMonth,
 } from '../domain/analytics-calculator';
 import {
   generateReportPdfBytes,
@@ -104,7 +109,9 @@ export class ReportingService {
       employeesPage,
       monthAttendancePage,
       regularizationsPage,
+      leaveTypes,
       leaveRequestsPage,
+      defaultPolicy,
       runsPage,
       payments,
       advancesPage,
@@ -119,7 +126,9 @@ export class ReportingService {
         { page: 1, pageSize: 5000 },
       ),
       this.attendanceRepo.listRegularizations(ctx, { status: 'PENDING' }, { page: 1, pageSize: 500 }),
+      this.leaveRepo.listLeaveTypes(ctx),
       this.leaveRepo.listRequests(ctx, {}, { page: 1, pageSize: 1000 }),
+      this.payrollRepo.findDefaultPolicy(ctx),
       canViewPayrollMetrics
         ? this.payrollRepo.listRuns(ctx, { page: 1, pageSize: 36 })
         : Promise.resolve({ items: [], totalItems: 0, page: 1, pageSize: 36, totalPages: 1 }),
@@ -134,11 +143,13 @@ export class ReportingService {
         : Promise.resolve({ items: [], totalItems: 0, page: 1, pageSize: 10, totalPages: 1 }),
     ]);
 
-    const organisationName = settings?.businessName ?? 'Bhawani Auto Parts Pvt. Ltd.';
+    const organisationName = settings?.businessName ?? 'Bhawani Auto Parts';
     const currency = settings?.currency ?? ctx.orgCurrency ?? 'INR';
     const timezone = settings?.timezone ?? ctx.orgTimezone;
 
     const nonArchived = employeesPage.items.filter((e) => !e.archivedAt && e.status !== 'TERMINATED');
+    const empMap = new Map(employeesPage.items.map((e) => [e.id, e]));
+    const deptMap = new Map(departments.map((d) => [d.id, d.name]));
     const workforceEligible = nonArchived.filter(
       (e) => e.status === 'ACTIVE' || e.status === 'ON_LEAVE',
     );
@@ -146,11 +157,22 @@ export class ReportingService {
     const invitedEmployees = nonArchived.filter((e) => e.status === 'INVITED').length;
     const suspendedEmployees = nonArchived.filter((e) => e.status === 'SUSPENDED').length;
 
+    const leaveTypeMap = new Map(leaveTypes.map((lt) => [lt.id, lt]));
     const approvedLeaves = leaveRequestsPage.items.filter((lr) => lr.status === 'APPROVED');
     const pendingLeavesCount = leaveRequestsPage.items.filter((lr) => lr.status === 'PENDING').length;
+    const paidLeaveRequestIds = new Set(
+      approvedLeaves
+        .filter((lr) => leaveTypeMap.get(lr.leaveTypeId)?.isPaid)
+        .map((lr) => lr.id),
+    );
+    const leaveHalfDayRequestIds = new Set(
+      approvedLeaves.filter((lr) => lr.halfDayPortion !== 'NONE').map((lr) => lr.id),
+    );
 
-    // Pick records for `asOfDate`, or if none exist on exact today (e.g. demo view), keep exact counts from `asOfDate`
-    const recordsOnAsOf = monthAttendancePage.items.filter((r) => r.attendanceDate === asOfDate);
+    const eligibleIds = new Set(nonArchived.map((e) => e.id));
+    const activeMonthAttendance = monthAttendancePage.items.filter((r) => eligibleIds.has(r.employeeId));
+
+    const recordsOnAsOf = activeMonthAttendance.filter((r) => r.attendanceDate === asOfDate);
     const dailySnapshot = computeDailyAttendanceSnapshot({
       asOfDate,
       activeEmployees: workforceEligible,
@@ -158,8 +180,17 @@ export class ReportingService {
       approvedLeaves,
     });
 
-    const monthlyAttendancePct = computeMonthlyAttendancePercentage(monthAttendancePage.items);
-    const attendanceTrends = buildAttendanceTrends(monthAttendancePage.items);
+    const totalPresentDaysThisMonth = computeTotalPresentDaysThisMonth(activeMonthAttendance);
+    const monthlyAttendancePct = computeMonthlyAttendancePercentage(activeMonthAttendance);
+    const attendanceTrends = buildAttendanceTrends(activeMonthAttendance);
+    const employeeAttendanceSummary = buildEmployeeAttendanceOverview({
+      employees: workforceEligible,
+      records: activeMonthAttendance,
+      deptMap,
+      paidLeaveRequestIds,
+      leaveHalfDayRequestIds,
+      policy: defaultPolicy,
+    });
 
     const activeRuns = runsPage.items.filter((r) => r.status !== 'VOIDED');
     const currentMonthRun =
@@ -167,7 +198,8 @@ export class ReportingService {
       [...activeRuns].sort((a, b) => b.year - a.year || b.month - a.month)[0] ??
       null;
 
-    const monthlyPayrollExpenseMinor = currentMonthRun ? Number(currentMonthRun.totalNetMinor) : 0;
+    const monthlyPayrollExpenseMinor = currentMonthRun ? Number(currentMonthRun.totalGrossMinor) : 0;
+    const totalPayableSalaryMinor = currentMonthRun ? Number(currentMonthRun.totalNetMinor) : 0;
     const monthlyPayrollStatus = currentMonthRun?.status ?? 'NOT_GENERATED';
 
     const paidByRun = new Map<string, bigint>();
@@ -178,6 +210,10 @@ export class ReportingService {
         paidByEntry.set(p.payrollEntryId, (paidByEntry.get(p.payrollEntryId) ?? 0n) + p.amountMinor);
       }
     }
+
+    const totalPaidSalaryMinor = currentMonthRun
+      ? Number(paidByRun.get(currentMonthRun.id) ?? 0n)
+      : 0;
 
     let pendingSalaryPaymentsMinor = 0n;
     let pendingSalaryPaymentsCount = 0;
@@ -190,16 +226,74 @@ export class ReportingService {
       return true;
     });
 
-    if (runsWithPending.length > 0) {
-      const pendingRunEntries = await this.payrollRepo.listEntriesForRuns(
-        ctx,
-        runsWithPending.map((r) => r.id),
-      );
-      for (const e of pendingRunEntries) {
-        const entryPaid = paidByEntry.get(e.id) ?? 0n;
-        if (e.netPayMinor > entryPaid) {
-          pendingSalaryPaymentsCount++;
-        }
+    const entryRunIds = new Set<string>(runsWithPending.map((r) => r.id));
+    if (canViewPayrollMetrics && currentMonthRun) {
+      entryRunIds.add(currentMonthRun.id);
+    }
+
+    const loadedEntries =
+      entryRunIds.size > 0
+        ? await this.payrollRepo.listEntriesForRuns(ctx, Array.from(entryRunIds))
+        : [];
+
+    const pendingRunIdSet = new Set(runsWithPending.map((r) => r.id));
+    for (const e of loadedEntries) {
+      if (!pendingRunIdSet.has(e.payrollRunId)) continue;
+      const entryPaid = paidByEntry.get(e.id) ?? 0n;
+      if (e.netPayMinor > entryPaid) {
+        pendingSalaryPaymentsCount++;
+      }
+    }
+
+    let employeePayableSummary: EmployeePayableSummaryRowDto[] = [];
+    if (canViewPayrollMetrics) {
+      if (currentMonthRun) {
+        const currentEntries = loadedEntries.filter((e) => e.payrollRunId === currentMonthRun.id);
+        employeePayableSummary = buildEmployeePayableSummary({
+          entries: currentEntries,
+          runStatus: currentMonthRun.status,
+          empMap,
+          paidByEntry,
+        });
+      } else if (workforceEligible.length > 0) {
+        const pkgMap = await this.employeeRepo.listEffectiveSalaryPackagesMap(
+          ctx,
+          workforceEligible.map((e) => e.id),
+          asOfDate,
+        );
+        const attByEmp = new Map(employeeAttendanceSummary.map((row) => [row.employeeId, row]));
+        const roundingMode = defaultPolicy?.roundingMode ?? 'HALF_UP';
+        employeePayableSummary = workforceEligible
+          .slice()
+          .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode))
+          .map((emp) => {
+            const pkg = pkgMap.get(emp.id);
+            const monthlyMinor = pkg?.monthlyCtcMinor ?? 0n;
+            const dailyMinor = roundScaledBigInt(monthlyMinor, BigInt(FIXED_DIVISOR_DAYS), roundingMode);
+            const att = attByEmp.get(emp.id);
+            const payableDays = att?.payableDays ?? 0;
+            const attSalaryMinor = roundScaledBigInt(
+              monthlyMinor * BigInt(Math.round(payableDays * 2)),
+              60n,
+              roundingMode,
+            );
+            return {
+              employeeId: emp.id,
+              employeeCode: emp.employeeCode,
+              fullName: `${emp.firstName} ${emp.lastName}`.trim(),
+              monthlySalaryMinor: Number(monthlyMinor),
+              dailySalaryMinor: Number(dailyMinor),
+              payableDays,
+              attendanceSalaryMinor: Number(attSalaryMinor),
+              bonusMinor: 0,
+              advanceDeductedMinor: 0,
+              otherDeductionsMinor: 0,
+              netPayMinor: Number(attSalaryMinor),
+              paidMinor: 0,
+              remainingMinor: Number(attSalaryMinor),
+              paymentStatus: 'NOT_GENERATED',
+            };
+          });
       }
     }
 
@@ -207,7 +301,6 @@ export class ReportingService {
       .filter((a) => a.status === 'DISBURSED' || a.status === 'REPAYING')
       .reduce((s, a) => s + a.remainingBalanceMinor, 0n);
 
-    const deptMap = new Map(departments.map((d) => [d.id, d.name]));
     const deptCounts = new Map<string, number>();
     for (const emp of nonArchived) {
       const name = emp.departmentId ? (deptMap.get(emp.departmentId) ?? 'General') : 'Unassigned';
@@ -228,12 +321,14 @@ export class ReportingService {
         invitedEmployees,
         suspendedEmployees,
         presentCount: dailySnapshot.presentCount,
-        lateCount: dailySnapshot.lateCount,
         halfDayCount: dailySnapshot.halfDayCount,
         absentCount: dailySnapshot.absentCount,
         onLeaveCount: dailySnapshot.onLeaveCount,
+        totalPresentDaysThisMonth,
         monthlyAttendancePct,
         monthlyPayrollExpenseMinor: canViewPayrollMetrics ? monthlyPayrollExpenseMinor : null,
+        totalPayableSalaryMinor: canViewPayrollMetrics ? totalPayableSalaryMinor : null,
+        totalPaidSalaryMinor: canViewPayrollMetrics ? totalPaidSalaryMinor : null,
         monthlyPayrollStatus: canViewPayrollMetrics ? monthlyPayrollStatus : 'RESTRICTED',
         pendingSalaryPaymentsMinor: canViewPayrollMetrics ? Number(pendingSalaryPaymentsMinor) : null,
         pendingSalaryPaymentsCount: canViewPayrollMetrics ? pendingSalaryPaymentsCount : null,
@@ -244,6 +339,8 @@ export class ReportingService {
       },
       attendanceTrends,
       payrollTrends: canViewPayrollMetrics ? buildPayrollTrends(runsPage.items, payments) : [],
+      employeeAttendanceSummary,
+      employeePayableSummary,
       departmentHeadcounts: Array.from(deptCounts.entries())
         .map(([department, count]) => ({ department, count }))
         .sort((a, b) => b.count - a.count),
@@ -464,7 +561,6 @@ export class ReportingService {
     const [
       settings,
       structure,
-      shifts,
       holidaysData,
       employeesPage,
       attendancePage,
@@ -481,7 +577,6 @@ export class ReportingService {
         this.companyRepo.listDepartments(ctx),
         this.companyRepo.listDesignations(ctx),
       ]),
-      this.companyRepo.listWorkShifts(ctx),
       this.companyRepo.listHolidaysInRange(ctx, asLocalDate('2020-01-01'), asLocalDate('2100-12-31')),
       this.employeeRepo.list(ctx, { includeArchived: true }, { page: 1, pageSize: 10000 }),
       this.attendanceRepo.listRecords(ctx, {}, { page: 1, pageSize: 10000 }),
@@ -498,7 +593,6 @@ export class ReportingService {
       branches: structure[0],
       departments: structure[1],
       designations: structure[2],
-      workShifts: shifts,
       holidays: holidaysData,
       employees: employeesPage.items,
       attendanceRecords: attendancePage.items,
@@ -593,14 +687,20 @@ export class ReportingService {
           .filter((e) => matchesSearch(e, [e.employmentType, e.status, branchMap.get(e.branchId) ?? '']))
           .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode));
 
+        const pkgMap = canSeeSalary
+          ? await this.employeeRepo.listEffectiveSalaryPackagesMap(
+              ctx,
+              targetEmployees.map((e) => e.id),
+              todayLocal,
+            )
+          : new Map();
+
         const allRows: ReportRowDto[] = [];
         const byStatus = new Map<string, number>();
 
         for (const emp of targetEmployees) {
           byStatus.set(emp.status, (byStatus.get(emp.status) ?? 0) + 1);
-          const pkg = canSeeSalary
-            ? await this.employeeRepo.findEffectiveSalaryPackage(ctx, emp.id, todayLocal)
-            : null;
+          const pkg = canSeeSalary ? pkgMap.get(emp.id) ?? null : null;
           allRows.push({
             id: emp.id,
             cells: {
@@ -659,15 +759,11 @@ export class ReportingService {
       }
 
       case 'DAILY_MONTHLY_ATTENDANCE': {
-        const [attPage, shifts] = await Promise.all([
-          this.attendanceRepo.listRecords(
-            ctx,
-            { employeeId, fromDate, toDate },
-            { page: 1, pageSize: 5000 },
-          ),
-          this.companyRepo.listWorkShifts(ctx),
-        ]);
-        const shiftMap = new Map(shifts.map((s) => [s.id, s]));
+        const attPage = await this.attendanceRepo.listRecords(
+          ctx,
+          { employeeId, fromDate, toDate },
+          { page: 1, pageSize: 5000 },
+        );
 
         const filtered = attPage.items
           .filter((r) => matchesSearch(empMap.get(r.employeeId), [r.attendanceDate, r.status, r.source ?? '']))
@@ -679,18 +775,28 @@ export class ReportingService {
                 ),
           );
 
-        const dailyMap = new Map<string, { presentOrLate: number; absentOrLeave: number }>();
-        let totalWorked = 0;
-        let totalOt = 0;
+        const fmtTime = (dt: Date | null): string => {
+          if (!dt) return '—';
+          return new Intl.DateTimeFormat('en-IN', {
+            timeZone: ctx.orgTimezone,
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          }).format(dt);
+        };
+
+        const dailyMap = new Map<string, { presentOrHalf: number; absentOrLeave: number }>();
+        let totalPayableHalf = 0;
 
         const allRows: ReportRowDto[] = filtered.map((r) => {
           const emp = empMap.get(r.employeeId);
-          totalWorked += r.workedMinutes;
-          totalOt += r.overtimeMinutes;
-          const bucket = dailyMap.get(r.attendanceDate) ?? { presentOrLate: 0, absentOrLeave: 0 };
-          if (r.status === 'PRESENT' || r.status === 'LATE' || r.status === 'HALF_DAY') {
-            bucket.presentOrLate += 1;
-          } else {
+          if (r.status === 'PRESENT') totalPayableHalf += 2;
+          else if (r.status === 'HALF_DAY') totalPayableHalf += 1;
+
+          const bucket = dailyMap.get(r.attendanceDate) ?? { presentOrHalf: 0, absentOrLeave: 0 };
+          if (r.status === 'PRESENT' || r.status === 'HALF_DAY') {
+            bucket.presentOrHalf += 1;
+          } else if (r.status === 'ABSENT' || r.status === 'LEAVE') {
             bucket.absentOrLeave += 1;
           }
           dailyMap.set(r.attendanceDate, bucket);
@@ -702,11 +808,10 @@ export class ReportingService {
               employeeCode: emp?.employeeCode ?? r.employeeId.slice(0, 8),
               employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Employee',
               department: emp?.departmentId ? (deptMap.get(emp.departmentId) ?? 'General') : 'General',
-              shift: shiftMap.get(r.shiftId)?.code ?? 'GEN',
               status: r.status,
-              workedHours: Math.round((r.workedMinutes / 60) * 100) / 100,
-              lateMinutes: r.lateMinutes,
-              overtimeMinutes: r.overtimeMinutes,
+              checkInTime: fmtTime(r.firstCheckInUtc),
+              checkOutTime: fmtTime(r.lastCheckOutUtc),
+              isRegularized: r.isRegularized ? 'Corrected' : 'No',
               source: r.source ?? 'WEB',
             },
           };
@@ -714,44 +819,55 @@ export class ReportingService {
 
         return {
           title: 'Daily & Monthly Attendance Report',
-          description: 'Day-by-day employee attendance logs evaluated in company timezone.',
+          description: 'Day-by-day employee calendar attendance logs evaluated in Asia/Kolkata.',
           columns: [
             { key: 'attendanceDate', label: 'Date' },
             { key: 'employeeCode', label: 'Emp ID' },
             { key: 'employeeName', label: 'Employee' },
             { key: 'department', label: 'Department' },
-            { key: 'shift', label: 'Shift' },
             { key: 'status', label: 'Status' },
-            { key: 'workedHours', label: 'Worked (h)', align: 'right' },
-            { key: 'lateMinutes', label: 'Late (m)', align: 'right' },
-            { key: 'overtimeMinutes', label: 'OT (m)', align: 'right' },
+            { key: 'checkInTime', label: 'Check-In' },
+            { key: 'checkOutTime', label: 'Check-Out' },
+            { key: 'isRegularized', label: 'Adjusted' },
             { key: 'source', label: 'Source' },
           ],
           allRows,
           summary: [
             { label: 'Total Logs', value: String(filtered.length) },
             { label: 'Attendance %', value: `${computeMonthlyAttendancePercentage(filtered)}%` },
-            { label: 'Total Worked', value: `${Math.round((totalWorked / 60) * 10) / 10} hrs` },
-            { label: 'Total Overtime', value: `${totalOt} mins` },
+            { label: 'Present + Half (Days)', value: `${totalPayableHalf / 2}d` },
           ],
           chartTitle: 'Daily Attendance Trend',
-          chartPrimaryLabel: 'Present / Late / Half',
+          chartPrimaryLabel: 'Present / Half Day',
           chartSecondaryLabel: 'Absent / Leave',
           chartSeries: Array.from(dailyMap.entries())
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([date, val]) => ({
               label: date.slice(5),
-              primary: val.presentOrLate,
+              primary: val.presentOrHalf,
               secondary: val.absentOrLeave,
             })),
         };
       }
 
       case 'EMPLOYEE_ATTENDANCE': {
-        const attPage = await this.attendanceRepo.listRecords(
-          ctx,
-          { employeeId, fromDate, toDate },
-          { page: 1, pageSize: 5000 },
+        const [attPage, leaveTypes, leaveRequestsPage, defaultPolicy] = await Promise.all([
+          this.attendanceRepo.listRecords(
+            ctx,
+            { employeeId, fromDate, toDate },
+            { page: 1, pageSize: 5000 },
+          ),
+          this.leaveRepo.listLeaveTypes(ctx),
+          this.leaveRepo.listRequests(ctx, { employeeId, status: 'APPROVED' }, { page: 1, pageSize: 1000 }),
+          this.payrollRepo.findDefaultPolicy(ctx),
+        ]);
+
+        const ltMap = new Map(leaveTypes.map((lt) => [lt.id, lt]));
+        const paidLeaveIds = new Set(
+          leaveRequestsPage.items.filter((lr) => ltMap.get(lr.leaveTypeId)?.isPaid).map((lr) => lr.id),
+        );
+        const halfLeaveIds = new Set(
+          leaveRequestsPage.items.filter((lr) => lr.halfDayPortion !== 'NONE').map((lr) => lr.id),
         );
 
         const targetEmployees = args.employees.filter((e) => {
@@ -760,60 +876,44 @@ export class ReportingService {
           return matchesSearch(e);
         });
 
-        const byEmp = new Map<string, typeof attPage.items[number][]>();
-        for (const r of attPage.items) {
-          const list = byEmp.get(r.employeeId) ?? [];
-          list.push(r);
-          byEmp.set(r.employeeId, list);
-        }
+        const overview = buildEmployeeAttendanceOverview({
+          employees: targetEmployees,
+          records: attPage.items,
+          deptMap,
+          paidLeaveRequestIds: paidLeaveIds,
+          leaveHalfDayRequestIds: halfLeaveIds,
+          policy: defaultPolicy,
+        });
 
-        const allRows: ReportRowDto[] = targetEmployees
-          .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode))
-          .map((emp) => {
-            const recs = byEmp.get(emp.id) ?? [];
-            const presentDays = recs.filter((r) => r.status === 'PRESENT').length;
-            const lateDays = recs.filter((r) => r.status === 'LATE').length;
-            const halfDays = recs.filter((r) => r.status === 'HALF_DAY').length;
-            const absentDays = recs.filter(
-              (r) => r.status === 'ABSENT' || r.status === 'MISSED_PUNCH',
-            ).length;
-            const leaveDays = recs.filter((r) => r.status === 'ON_LEAVE').length;
-            const workedMinutes = recs.reduce((s, r) => s + r.workedMinutes, 0);
-            const otMinutes = recs.reduce((s, r) => s + r.overtimeMinutes, 0);
-            const pct = computeMonthlyAttendancePercentage(recs);
-
-            return {
-              id: emp.id,
-              cells: {
-                employeeCode: emp.employeeCode,
-                employeeName: `${emp.firstName} ${emp.lastName}`.trim(),
-                department: emp.departmentId ? (deptMap.get(emp.departmentId) ?? 'General') : 'General',
-                presentDays,
-                lateDays,
-                halfDays,
-                absentDays,
-                leaveDays,
-                workedHours: Math.round((workedMinutes / 60) * 100) / 100,
-                overtimeHours: Math.round((otMinutes / 60) * 100) / 100,
-                attendancePct: pct,
-              },
-            };
-          });
+        const allRows: ReportRowDto[] = overview.map((row) => ({
+          id: row.employeeId,
+          cells: {
+            employeeCode: row.employeeCode,
+            employeeName: row.fullName,
+            department: row.departmentName,
+            presentDays: row.presentDays,
+            halfDays: row.halfDays,
+            absentDays: row.absentDays,
+            leaveDays: row.leaveDays,
+            holidayDays: row.holidayDays,
+            payableDays: row.payableDays,
+            attendancePct: row.attendancePct,
+          },
+        }));
 
         return {
           title: 'Employee-Wise Attendance Summary',
-          description: 'Aggregated attendance rate, worked hours, and overtime per employee.',
+          description: 'Aggregated day-wise attendance counts, payable days, and attendance rate per employee.',
           columns: [
             { key: 'employeeCode', label: 'Emp ID' },
             { key: 'employeeName', label: 'Employee' },
             { key: 'department', label: 'Department' },
             { key: 'presentDays', label: 'Present', align: 'right' },
-            { key: 'lateDays', label: 'Late', align: 'right' },
             { key: 'halfDays', label: 'Half Day', align: 'right' },
             { key: 'absentDays', label: 'Absent', align: 'right' },
             { key: 'leaveDays', label: 'Leave', align: 'right' },
-            { key: 'workedHours', label: 'Worked (h)', align: 'right' },
-            { key: 'overtimeHours', label: 'OT (h)', align: 'right' },
+            { key: 'holidayDays', label: 'Holiday', align: 'right' },
+            { key: 'payableDays', label: 'Payable Days', align: 'right' },
             { key: 'attendancePct', label: 'Att. %', align: 'right' },
           ],
           allRows,
@@ -831,13 +931,17 @@ export class ReportingService {
                   : 0
               }%`,
             },
+            {
+              label: 'Total Payable Days',
+              value: `${Math.round(allRows.reduce((s, r) => s + Number(r.cells.payableDays ?? 0), 0) * 10) / 10}d`,
+            },
           ],
-          chartTitle: 'Worked Hours & Attendance % by Employee',
-          chartPrimaryLabel: 'Worked Hours',
+          chartTitle: 'Payable Days & Attendance % by Employee',
+          chartPrimaryLabel: 'Payable Days',
           chartSecondaryLabel: 'Attendance %',
           chartSeries: allRows.slice(0, 12).map((r) => ({
             label: String(r.cells.employeeCode),
-            primary: Number(r.cells.workedHours ?? 0),
+            primary: Number(r.cells.payableDays ?? 0),
             secondary: Number(r.cells.attendancePct ?? 0),
           })),
         };
@@ -857,6 +961,21 @@ export class ReportingService {
           .filter((r) => (!toDate || r.periodStart <= toDate))
           .sort((a, b) => b.year - a.year || b.month - a.month);
 
+        const allLoadedEntries =
+          matchingRuns.length > 0
+            ? await this.payrollRepo.listEntriesForRuns(
+                ctx,
+                matchingRuns.map((r) => r.id),
+              )
+            : [];
+
+        const entriesByRun = new Map<string, typeof allLoadedEntries[number][]>();
+        for (const e of allLoadedEntries) {
+          const list = entriesByRun.get(e.payrollRunId) ?? [];
+          list.push(e);
+          entriesByRun.set(e.payrollRunId, list);
+        }
+
         const paidByEntry = new Map<string, bigint>();
         for (const p of payments) {
           if (p.status === 'PAID') {
@@ -872,7 +991,7 @@ export class ReportingService {
         const periodTotals = new Map<string, { gross: number; net: number }>();
 
         for (const run of matchingRuns) {
-          const entries = await this.payrollRepo.listEntriesForRun(ctx, run.id);
+          const entries = entriesByRun.get(run.id) ?? [];
           const isFinalized = run.status === 'FINALIZED' || run.status === 'PAID';
           const periodLabel = `${run.year}-${String(run.month).padStart(2, '0')}`;
 
@@ -902,11 +1021,18 @@ export class ReportingService {
                 runStatus: run.status,
                 employeeCode: emp?.employeeCode ?? e.employeeId.slice(0, 8),
                 employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Employee',
+                monthlySalaryMajor: majorNumber(e.monthlySalaryMinor),
+                dailySalaryMajor: majorNumber(e.dailySalaryMinor),
+                presentDays: e.presentDays,
+                halfDays: e.halfDays,
+                absentDays: e.absentDays,
+                paidLeaveDays: e.paidLeaveDaysHalf / 2,
+                unpaidLeaveDays: e.unpaidLeaveDaysHalf / 2,
                 payableDays: e.payableDaysHalf / 2,
-                lopDays: e.lopDaysHalf / 2,
-                grossMajor: majorNumber(e.grossEarningsMinor),
-                deductionsMajor: majorNumber(e.totalDeductionsMinor),
+                attendanceSalaryMajor: majorNumber(e.attendanceSalaryMinor),
+                bonusMajor: majorNumber(e.bonusMinor),
                 advanceMajor: majorNumber(e.advanceDeductedMinor),
+                otherDeductionsMajor: majorNumber(e.otherDeductionsMinor),
                 netMajor: majorNumber(e.netPayMinor),
                 paidMajor: majorNumber(paidMinor),
                 remainingMajor: majorNumber(remainingMinor),
@@ -917,20 +1043,28 @@ export class ReportingService {
         }
 
         return {
-          title: 'Monthly Payroll Report',
-          description: 'Calculated & finalized employee-level payroll registers across pay periods.',
+          title: 'Monthly Payroll Report (Fixed 30-Day Basis)',
+          description: 'Day-wise attendance payroll calculations using Monthly Fixed Salary / 30.',
           columns: [
             { key: 'period', label: 'Period' },
             { key: 'runStatus', label: 'Run State' },
             { key: 'employeeCode', label: 'Emp ID' },
             { key: 'employeeName', label: 'Employee' },
+            { key: 'monthlySalaryMajor', label: `Monthly (${currency})`, align: 'right' },
+            { key: 'dailySalaryMajor', label: 'Daily (/30)', align: 'right' },
+            { key: 'presentDays', label: 'Present', align: 'right' },
+            { key: 'halfDays', label: 'Half', align: 'right' },
+            { key: 'absentDays', label: 'Absent', align: 'right' },
+            { key: 'paidLeaveDays', label: 'Paid L.', align: 'right' },
+            { key: 'unpaidLeaveDays', label: 'Unpaid L.', align: 'right' },
             { key: 'payableDays', label: 'Pay Days', align: 'right' },
-            { key: 'lopDays', label: 'LOP Days', align: 'right' },
-            { key: 'grossMajor', label: `Gross (${currency})`, align: 'right' },
-            { key: 'deductionsMajor', label: 'Deductions', align: 'right' },
-            { key: 'advanceMajor', label: 'Adv. Rec.', align: 'right' },
+            { key: 'attendanceSalaryMajor', label: 'Att. Salary', align: 'right' },
+            { key: 'bonusMajor', label: 'Bonus', align: 'right' },
+            { key: 'advanceMajor', label: 'Advance Ded.', align: 'right' },
+            { key: 'otherDeductionsMajor', label: 'Other Ded.', align: 'right' },
             { key: 'netMajor', label: 'Net Payable', align: 'right' },
             { key: 'paidMajor', label: 'Paid', align: 'right' },
+            { key: 'remainingMajor', label: 'Remaining', align: 'right' },
             { key: 'settlementStatus', label: 'Payout' },
           ],
           allRows,
@@ -1197,148 +1331,25 @@ export class ReportingService {
         };
       }
 
-      case 'LATE_ARRIVALS': {
-        const attPage = await this.attendanceRepo.listRecords(
-          ctx,
-          { employeeId, fromDate, toDate },
-          { page: 1, pageSize: 5000 },
-        );
-
-        const lateRecords = attPage.items
-          .filter((r) => r.lateMinutes > 0 || r.status === 'LATE')
-          .filter((r) => matchesSearch(empMap.get(r.employeeId), [r.attendanceDate, r.notes ?? '']))
-          .sort((a, b) => b.attendanceDate.localeCompare(a.attendanceDate));
-
-        const byEmpMins = new Map<string, number>();
-        let totalLateMins = 0;
-
-        const allRows: ReportRowDto[] = lateRecords.map((r) => {
-          const emp = empMap.get(r.employeeId);
-          totalLateMins += r.lateMinutes;
-          const empKey = emp?.employeeCode ?? r.employeeId.slice(0, 8);
-          byEmpMins.set(empKey, (byEmpMins.get(empKey) ?? 0) + r.lateMinutes);
-
-          return {
-            id: r.id,
-            cells: {
-              attendanceDate: r.attendanceDate,
-              employeeCode: empKey,
-              employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Employee',
-              department: emp?.departmentId ? (deptMap.get(emp.departmentId) ?? 'General') : 'General',
-              checkInUtc: r.firstCheckInUtc ? r.firstCheckInUtc.toISOString().slice(11, 16) + 'Z' : '—',
-              lateMinutes: r.lateMinutes,
-              status: r.status,
-              isRegularized: r.isRegularized,
-            },
-          };
-        });
-
-        return {
-          title: 'Late Arrivals Report',
-          description: 'Attendance events exceeding shift grace period with cumulative late minutes.',
-          columns: [
-            { key: 'attendanceDate', label: 'Date' },
-            { key: 'employeeCode', label: 'Emp ID' },
-            { key: 'employeeName', label: 'Employee' },
-            { key: 'department', label: 'Department' },
-            { key: 'checkInUtc', label: 'Check-In' },
-            { key: 'lateMinutes', label: 'Late (mins)', align: 'right' },
-            { key: 'status', label: 'Status' },
-            { key: 'isRegularized', label: 'Regularized' },
-          ],
-          allRows,
-          summary: [
-            { label: 'Late Incidents', value: String(lateRecords.length) },
-            { label: 'Total Late Minutes', value: `${totalLateMins} mins` },
-          ],
-          chartTitle: 'Cumulative Late Minutes by Employee',
-          chartPrimaryLabel: 'Late Minutes',
-          chartSeries: Array.from(byEmpMins.entries()).map(([label, primary]) => ({
-            label,
-            primary,
-          })),
-        };
-      }
-
-      case 'OVERTIME': {
-        const attPage = await this.attendanceRepo.listRecords(
-          ctx,
-          { employeeId, fromDate, toDate },
-          { page: 1, pageSize: 5000 },
-        );
-
-        const otRecords = attPage.items
-          .filter((r) => r.overtimeMinutes > 0)
-          .filter((r) => matchesSearch(empMap.get(r.employeeId), [r.attendanceDate, r.notes ?? '']))
-          .sort((a, b) => b.attendanceDate.localeCompare(a.attendanceDate));
-
-        const byEmpOt = new Map<string, number>();
-        let totalOtMins = 0;
-
-        const allRows: ReportRowDto[] = otRecords.map((r) => {
-          const emp = empMap.get(r.employeeId);
-          totalOtMins += r.overtimeMinutes;
-          const empKey = emp?.employeeCode ?? r.employeeId.slice(0, 8);
-          byEmpOt.set(empKey, (byEmpOt.get(empKey) ?? 0) + r.overtimeMinutes);
-
-          return {
-            id: r.id,
-            cells: {
-              attendanceDate: r.attendanceDate,
-              employeeCode: empKey,
-              employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Employee',
-              department: emp?.departmentId ? (deptMap.get(emp.departmentId) ?? 'General') : 'General',
-              workedMinutes: r.workedMinutes,
-              overtimeMinutes: r.overtimeMinutes,
-              overtimeHours: Math.round((r.overtimeMinutes / 60) * 100) / 100,
-              status: r.status,
-              source: r.source ?? 'WEB',
-            },
-          };
-        });
-
-        return {
-          title: 'Overtime Report',
-          description: 'Shift-verified overtime logs eligible for overtime payroll compensation.',
-          columns: [
-            { key: 'attendanceDate', label: 'Date' },
-            { key: 'employeeCode', label: 'Emp ID' },
-            { key: 'employeeName', label: 'Employee' },
-            { key: 'department', label: 'Department' },
-            { key: 'workedMinutes', label: 'Worked (m)', align: 'right' },
-            { key: 'overtimeMinutes', label: 'OT (m)', align: 'right' },
-            { key: 'overtimeHours', label: 'OT (h)', align: 'right' },
-            { key: 'source', label: 'Source' },
-          ],
-          allRows,
-          summary: [
-            { label: 'Overtime Shifts', value: String(otRecords.length) },
-            { label: 'Total OT Minutes', value: `${totalOtMins} mins` },
-            { label: 'Total OT Hours', value: `${Math.round((totalOtMins / 60) * 100) / 100} hrs` },
-          ],
-          chartTitle: 'Overtime Minutes by Employee',
-          chartPrimaryLabel: 'OT Minutes',
-          chartSeries: Array.from(byEmpOt.entries()).map(([label, primary]) => ({
-            label,
-            primary,
-          })),
-        };
-      }
-
       case 'SALARY_HISTORY': {
-        const components = await this.payrollRepo.listSalaryComponents(ctx);
-        const compMap = new Map(components.map((c) => [c.id, c.code]));
+        const sortedTargets = args.employees
+          .filter((e) => {
+            if (employeeId && e.id !== employeeId) return false;
+            return matchesSearch(e);
+          })
+          .sort((a, b) => a.employeeCode.localeCompare(b.employeeCode));
 
-        const targetEmployees = args.employees.filter((e) => {
-          if (employeeId && e.id !== employeeId) return false;
-          return matchesSearch(e);
-        });
+        const [components, allPackagesList] = await Promise.all([
+          this.payrollRepo.listSalaryComponents(ctx),
+          Promise.all(sortedTargets.map((emp) => this.employeeRepo.listSalaryPackages(ctx, emp.id))),
+        ]);
+        const compMap = new Map(components.map((c) => [c.id, c.code]));
 
         const allRows: ReportRowDto[] = [];
         const latestCtcByEmp: ReportChartPointDto[] = [];
 
-        for (const emp of targetEmployees.sort((a, b) => a.employeeCode.localeCompare(b.employeeCode))) {
-          const packages = await this.employeeRepo.listSalaryPackages(ctx, emp.id);
+        sortedTargets.forEach((emp, idx) => {
+          const packages = allPackagesList[idx] ?? [];
           const filteredPkgs = packages.filter((pkg) => {
             if (fromDate && pkg.effectiveTo && pkg.effectiveTo < fromDate) return false;
             if (toDate && pkg.effectiveFrom > toDate) return false;
@@ -1379,7 +1390,7 @@ export class ReportingService {
               },
             });
           }
-        }
+        });
 
         return {
           title: 'Employee-Wise Salary History Report',

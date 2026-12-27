@@ -107,14 +107,16 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     );
     expect(adminAtt.status).toBe(200);
 
-    const adminPayrollBlocked = await payrollRunsPost(
+    // ADMIN can manage employees, attendance, and authorized payroll operations,
+    // while strictly blocked from audit logs, full system backup export & Owner management
+    const adminPayrollAllowed = await payrollRunsPost(
       new Request('http://localhost/api/v1/payroll/runs', {
         method: 'POST',
         headers: { cookie: admin.cookie, 'content-type': 'application/json' },
         body: JSON.stringify({ year: 2026, month: 12, autoCalculate: true }),
       }),
     );
-    expect(adminPayrollBlocked.status).toBe(403);
+    expect(adminPayrollAllowed.status).toBe(201);
 
     const adminAuditBlocked = await auditGet(
       new Request('http://localhost/api/v1/audit-logs', { headers: { cookie: admin.cookie } }),
@@ -125,6 +127,16 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
       new Request('http://localhost/api/v1/backups/export', { headers: { cookie: admin.cookie } }),
     );
     expect(adminBackupBlocked.status).toBe(403);
+
+    const adminEditOwnerBlocked = await userPatch(
+      new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}`, {
+        method: 'PATCH',
+        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ role: 'ADMIN' }),
+      }),
+      { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
+    );
+    expect(adminEditOwnerBlocked.status).toBe(403);
   });
 
   it('enforces HR_MANAGER & ACCOUNTS_MANAGER separation of duties, explicit OWNER grants & employee document security', async () => {

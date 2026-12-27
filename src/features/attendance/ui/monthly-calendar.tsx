@@ -26,27 +26,33 @@ const MONTH_NAMES = [
   'December',
 ] as const;
 
-function dayStatusClass(status: CalendarDayDto['status']): string {
-  switch (status) {
+function dayStatusClass(day: CalendarDayDto): string {
+  switch (day.status) {
     case 'PRESENT':
       return 'border-emerald-200 bg-emerald-50/70 text-emerald-950 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-100';
-    case 'LATE':
-      return 'border-amber-300 bg-amber-50/80 text-amber-950 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-100';
     case 'HALF_DAY':
       return 'border-yellow-300 bg-yellow-50/70 text-yellow-950 dark:border-yellow-900/60 dark:bg-yellow-950/25 dark:text-yellow-100';
     case 'ABSENT':
       return 'border-rose-200 bg-rose-50/80 text-rose-950 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-100';
-    case 'ON_LEAVE':
+    case 'LEAVE':
       return 'border-blue-200 bg-blue-50/80 text-blue-950 dark:border-blue-900/70 dark:bg-blue-950/30 dark:text-blue-100';
     case 'HOLIDAY':
       return 'border-purple-200 bg-purple-50/70 text-purple-950 dark:border-purple-900/60 dark:bg-purple-950/30 dark:text-purple-100';
-    case 'WEEKLY_OFF':
-      return 'border-border bg-muted/50 text-muted-foreground';
-    case 'MISSED_PUNCH':
-      return 'border-orange-300 bg-orange-50/80 text-orange-950 dark:border-orange-900/60 dark:bg-orange-950/30 dark:text-orange-100';
     default:
-      return 'border-border/70 bg-card text-muted-foreground';
+      return day.isWeeklyOff
+        ? 'border-border bg-muted/50 text-muted-foreground'
+        : 'border-border/70 bg-card text-muted-foreground';
   }
+}
+
+function fmtLocalClock(utcIso: string | null, timeZone: string): string {
+  if (!utcIso) return '—';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(utcIso));
 }
 
 export function formatAttendanceStatusLabel(status: string): string {
@@ -55,10 +61,6 @@ export function formatAttendanceStatusLabel(status: string): string {
       return 'LEAVE';
     case 'HALF_DAY':
       return 'HALF DAY';
-    case 'WEEKLY_OFF':
-      return 'WEEKLY OFF';
-    case 'MISSED_PUNCH':
-      return 'MISSED PUNCH';
     default:
       return status;
   }
@@ -196,15 +198,13 @@ export function MonthlyAttendanceCalendar({
           <>
             <div className="flex flex-wrap gap-2 text-xs">
               <Badge variant="success">Present: {calendar.summary.present}</Badge>
-              <Badge variant="warning">Late: {calendar.summary.late}</Badge>
-              <Badge variant="secondary">Half Day: {calendar.summary.halfDay}</Badge>
+              <Badge variant="warning">Half Day: {calendar.summary.halfDay}</Badge>
               <Badge variant="destructive">Absent: {calendar.summary.absent}</Badge>
-              <Badge variant="outline">Leave: {calendar.summary.onLeave}</Badge>
+              <Badge variant="outline">Leave: {calendar.summary.leave}</Badge>
               <Badge variant="outline">Holiday: {calendar.summary.holiday}</Badge>
               <Badge variant="outline">Weekly Off: {calendar.summary.weeklyOff}</Badge>
-              <Badge variant="outline" className="tabular-nums">
-                Worked: {Math.round((calendar.summary.totalWorkedMinutes / 60) * 10) / 10}h · OT:{' '}
-                {calendar.summary.totalOvertimeMinutes}m
+              <Badge variant="secondary" className="tabular-nums">
+                Payable Days: {calendar.summary.payableDays}d
               </Badge>
             </div>
 
@@ -222,34 +222,33 @@ export function MonthlyAttendanceCalendar({
               ))}
               {calendar.days.map((day) => {
                 const isSelected = selectedDay?.date === day.date;
+                const checkInShort = fmtLocalClock(day.firstCheckInUtc, calendar.timezone);
                 return (
                   <button
                     key={day.date}
                     type="button"
                     onClick={() => setSelectedDay(day)}
                     className={`flex h-16 flex-col justify-between rounded-md border p-1.5 text-left transition hover:border-primary ${dayStatusClass(
-                      day.status,
+                      day,
                     )} ${isSelected ? 'ring-2 ring-primary ring-offset-1' : ''}`}
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold tabular-nums">{day.dayOfMonth}</span>
-                      {day.overtimeMinutes > 0 && (
-                        <span className="text-[10px] font-medium">+{day.overtimeMinutes}m OT</span>
+                      {day.isRegularized && (
+                        <span className="text-[9px] font-medium uppercase opacity-75">Adj</span>
                       )}
                     </div>
                     <div className="truncate text-[10px] font-medium">
                       {day.holidayName
                         ? day.holidayName
-                        : day.status === 'UNMARKED'
-                          ? '—'
-                          : formatAttendanceStatusLabel(day.status)}
+                        : day.status !== 'UNMARKED'
+                          ? formatAttendanceStatusLabel(day.status)
+                          : day.isWeeklyOff
+                            ? 'Weekly Off'
+                            : '—'}
                     </div>
                     <div className="truncate text-[10px] opacity-80 tabular-nums">
-                      {day.workedMinutes > 0
-                        ? `${Math.floor(day.workedMinutes / 60)}h ${day.workedMinutes % 60}m`
-                        : day.lateMinutes > 0
-                          ? `${day.lateMinutes}m late`
-                          : ''}
+                      {day.firstCheckInUtc ? `In ${checkInShort}` : ''}
                     </div>
                   </button>
                 );
@@ -262,11 +261,12 @@ export function MonthlyAttendanceCalendar({
                   <div className="font-semibold">
                     {selectedDay.date} · {formatAttendanceStatusLabel(selectedDay.status)}
                     {selectedDay.holidayName ? ` (${selectedDay.holidayName})` : ''}
+                    {selectedDay.isWeeklyOff && !selectedDay.holidayName ? ' · Weekly Off' : ''}
                   </div>
                   <div className="text-muted-foreground tabular-nums">
-                    Worked: {selectedDay.workedMinutes}m · Late: {selectedDay.lateMinutes}m · Overtime:{' '}
-                    {selectedDay.overtimeMinutes}m
-                    {selectedDay.isRegularized ? ' · Regularized' : ''}
+                    Check-In: {fmtLocalClock(selectedDay.firstCheckInUtc, calendar.timezone)} · Check-Out:{' '}
+                    {fmtLocalClock(selectedDay.lastCheckOutUtc, calendar.timezone)}
+                    {selectedDay.isRegularized ? ' · Corrected / Regularized' : ''}
                   </div>
                 </div>
                 {selectedDay.source && (

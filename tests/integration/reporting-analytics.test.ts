@@ -71,13 +71,17 @@ describe('Phase 8 & 9 Integration: Admin Analytics, 10 Reports, Exports & Role S
     });
 
     expect(afterAnalytics.kpis.absentCount).toBe(1);
-    expect(afterAnalytics.kpis.monthlyPayrollExpenseMinor).toBe(finRun.run.totalNetMinor);
+    expect(afterAnalytics.kpis.totalPresentDaysThisMonth).toBeGreaterThanOrEqual(1);
+    expect(afterAnalytics.kpis.totalPayableSalaryMinor).toBe(finRun.run.totalNetMinor);
+    expect(afterAnalytics.kpis.totalPaidSalaryMinor).toBe(1000000);
     expect(afterAnalytics.kpis.pendingSalaryPaymentsMinor).toBe(finRun.run.totalNetMinor - 1000000);
     expect(afterAnalytics.kpis.pendingSalaryPaymentsCount).toBeGreaterThanOrEqual(1);
+    expect(afterAnalytics.employeeAttendanceSummary.length).toBeGreaterThanOrEqual(2);
+    expect(afterAnalytics.employeePayableSummary.length).toBeGreaterThanOrEqual(2);
     expect(afterAnalytics.payrollTrends.some((t) => t.period === '2026-12')).toBe(true);
   });
 
-  it('executes all 10 reports with date range, employee filters, search, pagination, and CSV/XLSX/PDF exports', async () => {
+  it('executes all 8 reports with date range, employee filters, search, pagination, and CSV/XLSX/PDF exports', async () => {
     const container = createAppContainer(createSeededInMemoryStore());
 
     const ownerLogin = await container.services.auth.login(
@@ -108,16 +112,21 @@ describe('Phase 8 & 9 Integration: Admin Analytics, 10 Reports, Exports & Role S
     expect(page1.rows).toHaveLength(3);
     expect(page1.totalPages).toBeGreaterThanOrEqual(3);
 
-    const empFiltered = await container.services.reporting.runReport(ownerCtx, 'LATE_ARRIVALS', {
+    const empFiltered = await container.services.reporting.runReport(ownerCtx, 'DAILY_MONTHLY_ATTENDANCE', {
       employeeId: DEMO_IDS.bhawani.empRahul,
     });
     expect(empFiltered.rows.length).toBeGreaterThanOrEqual(1);
     expect(empFiltered.rows.every((r) => r.cells.employeeCode === 'BAP-002')).toBe(true);
 
-    const searchFiltered = await container.services.reporting.runReport(ownerCtx, 'OVERTIME', {
+    const searchFiltered = await container.services.reporting.runReport(ownerCtx, 'EMPLOYEE_ATTENDANCE', {
       search: 'Rahul',
     });
-    expect(searchFiltered.rows.every((r) => String(r.cells.employeeName).includes('Rahul'))).toBe(true);
+    expect(searchFiltered.rows.length).toBe(1);
+    expect(String(searchFiltered.rows[0]?.cells.employeeName)).toContain('Rahul');
+
+    const payrollReport = await container.services.reporting.runReport(ownerCtx, 'MONTHLY_PAYROLL', {});
+    expect(payrollReport.columns.some((c) => c.key === 'dailySalaryMajor')).toBe(true);
+    expect(payrollReport.columns.some((c) => c.key === 'attendanceSalaryMajor')).toBe(true);
 
     const csvExp = await container.services.reporting.exportReport(
       ownerCtx,

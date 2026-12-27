@@ -33,20 +33,18 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
       container,
     });
 
-    // Accounts Manager creates custom policy
+    // Accounts Manager creates Fixed 30-Day policy
     const customPolicy = await container.services.payroll.createPolicy(accCtx, {
-      name: 'Workshop 30-Day Policy',
+      name: 'Workshop Fixed 30-Day Policy',
       payCycleAnchorDay: 1,
       paydayOffsetDays: 5,
       prorationBasis: 'FIXED_30_DAYS',
       roundingMode: 'HALF_UP',
-      overtimeMultiplierBps: 20000,
-      lateGracePenaltyEnabled: false,
-      lateCountPerHalfDay: 3,
+      countHolidaysAsPayable: false,
+      countPaidLeaveAsPayable: true,
+      countWeeklyOffsAsPayable: false,
       autoDeductApprovedAdvances: true,
-      customDivisorDays: null,
       unmarkedDaysAsPresent: true,
-      dailyWorkHours: 8,
       isDefault: false,
       effectiveFrom: '2026-12-01',
     });

@@ -14,6 +14,15 @@ describe('Phase 9 Unit: RBAC Matrix, File Upload Validation, Error Sanitization 
   it('enforces 5-role capability boundaries and explicit grant/revoke overrides', () => {
     expect(ROLE_PERMISSION_MATRIX.OWNER).toEqual(ALL_PERMISSIONS);
 
+    // Admin has operational & authorized payroll permissions, but NOT Owner governance
+    const adminPerms = resolveEffectivePermissions('ADMIN');
+    const adminSubject = { role: 'ADMIN' as const, permissions: adminPerms };
+    expect(hasPermission(adminSubject, 'payroll:manage')).toBe(true);
+    expect(hasPermission(adminSubject, 'payroll:payments:manage')).toBe(true);
+    expect(hasPermission(adminSubject, 'attendance:manage')).toBe(true);
+    expect(hasPermission(adminSubject, 'users:manage')).toBe(false);
+    expect(hasPermission(adminSubject, 'backup:export')).toBe(false);
+
     // HR Manager has HR & attendance capabilities, NOT payroll or salary
     const hrPerms = resolveEffectivePermissions('HR_MANAGER');
     const hrSubject = { role: 'HR_MANAGER' as const, permissions: hrPerms };
@@ -104,7 +113,7 @@ describe('Phase 9 Unit: RBAC Matrix, File Upload Validation, Error Sanitization 
       nested: {
         signedToken: 'jwt.abc.xyz',
         bankAccountMasked: 'XXXX-9999',
-        safeField: 'General Shift',
+        safeField: 'Main Workshop',
       },
     }) as Record<string, unknown>;
 
@@ -112,7 +121,7 @@ describe('Phase 9 Unit: RBAC Matrix, File Upload Validation, Error Sanitization 
     const nested = scrubbed.nested as Record<string, unknown>;
     expect(nested.signedToken).toBe('[REDACTED]');
     expect(nested.bankAccountMasked).toBe('[REDACTED]');
-    expect(nested.safeField).toBe('General Shift');
+    expect(nested.safeField).toBe('Main Workshop');
   });
 
   it('throttles bursts past limit in sliding-window rate limiter and resets after window elapses', () => {

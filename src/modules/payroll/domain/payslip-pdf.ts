@@ -52,8 +52,11 @@ export function generatePayslipPdfBytes(slip: PayslipPdfInput): Uint8Array {
   const payableDays =
     typeof snap.payableDaysHalf === 'number' ? String(snap.payableDaysHalf / 2) : '-';
   const lopDays = typeof snap.lopDaysHalf === 'number' ? String(snap.lopDaysHalf / 2) : '0';
-  const overtimeMins = typeof snap.overtimeMinutes === 'number' ? `${snap.overtimeMinutes}m` : '0m';
-  const divisor = typeof snap.divisorDays === 'number' ? `${snap.divisorDays}d` : '-';
+  const dailyRateText =
+    typeof snap.dailySalaryMinor === 'number'
+      ? formatMinorAscii(snap.dailySalaryMinor, slip.currency)
+      : '-';
+  const divisor = typeof snap.divisorDays === 'number' ? `${snap.divisorDays}d` : '30d';
 
   const rawLines = Array.isArray(snap.lineItems) ? (snap.lineItems as SnapshotLine[]) : [];
   const earnings = rawLines.filter((l) => l.category === 'EARNING');
@@ -80,7 +83,13 @@ export function generatePayslipPdfBytes(slip: PayslipPdfInput): Uint8Array {
   drawText(340, y, 'F1', 9, `Department: ${departmentName}`);
   y -= 14;
   drawText(45, y, 'F1', 9, `Designation: ${designationTitle}`);
-  drawText(340, y, 'F1', 9, `Attendance: ${payableDays} payable / ${lopDays} LOP | OT: ${overtimeMins} | Divisor: ${divisor}`);
+  drawText(
+    300,
+    y,
+    'F1',
+    9,
+    `Payable: ${payableDays}d | LOP: ${lopDays}d | Rate: ${dailyRateText}/d (${divisor})`,
+  );
   y -= 12;
   drawLine(45, y, 550, y);
 

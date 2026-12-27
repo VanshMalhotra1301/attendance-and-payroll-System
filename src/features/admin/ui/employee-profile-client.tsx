@@ -20,7 +20,6 @@ import type {
   EmployeeDocumentDto,
   EmployeeDto,
   SalaryPackageDto,
-  WorkShiftDto,
 } from '@shared/contracts';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
@@ -52,7 +51,6 @@ export interface EmployeeProfileClientProps {
   branches: readonly { id: string; name: string; code: string }[];
   departments: readonly { id: string; name: string; code: string }[];
   designations: readonly { id: string; title: string; code: string }[];
-  shifts: readonly WorkShiftDto[];
   logs: readonly { id: string; action: string; entityType: string; actorRole: string; occurredAt: string }[];
 }
 
@@ -66,7 +64,6 @@ export function EmployeeProfileClient({
   branches,
   departments,
   designations,
-  shifts,
   logs,
 }: EmployeeProfileClientProps) {
   const router = useRouter();
@@ -85,7 +82,6 @@ export function EmployeeProfileClient({
   const [branchId, setBranchId] = useState(employee.branchId);
   const [departmentId, setDepartmentId] = useState(employee.departmentId ?? '__none__');
   const [designationId, setDesignationId] = useState(employee.designationId ?? '__none__');
-  const [defaultShiftId, setDefaultShiftId] = useState(employee.defaultShiftId);
   const [address, setAddress] = useState(employee.profileInfo?.address ?? '');
   const [permanentAddress, setPermanentAddress] = useState(employee.profileInfo?.permanentAddress ?? '');
   const [personalEmail, setPersonalEmail] = useState(employee.profileInfo?.personalEmail ?? '');
@@ -156,7 +152,6 @@ export function EmployeeProfileClient({
           branchId,
           departmentId: departmentId === '__none__' ? null : departmentId,
           designationId: designationId === '__none__' ? null : designationId,
-          defaultShiftId,
           profileInfo: {
             address: address.trim() || null,
             permanentAddress: permanentAddress.trim() || null,
@@ -426,29 +421,16 @@ export function EmployeeProfileClient({
                       <Input id="prof-phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
                     </div>
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <Label htmlFor="prof-branch">Branch</Label>
-                      <Select value={branchId} onValueChange={setBranchId}>
-                        <SelectTrigger id="prof-branch"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {branches.map((b) => (
-                            <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="space-y-1">
-                      <Label htmlFor="prof-shift">Default Shift</Label>
-                      <Select value={defaultShiftId} onValueChange={setDefaultShiftId}>
-                        <SelectTrigger id="prof-shift"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {shifts.map((s) => (
-                            <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="prof-branch">Branch</Label>
+                    <Select value={branchId} onValueChange={setBranchId}>
+                      <SelectTrigger id="prof-branch"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {branches.map((b) => (
+                          <SelectItem key={b.id} value={b.id}>{b.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
@@ -663,9 +645,9 @@ export function EmployeeProfileClient({
               </div>
             </div>
             <div>
-              <div className="text-xs text-muted-foreground">Branch &amp; Shift</div>
+              <div className="text-xs text-muted-foreground">Branch</div>
               <div className="font-medium">
-                {employee.branchName ?? employee.branchId} · {employee.shiftName ?? employee.defaultShiftId}
+                {employee.branchName ?? employee.branchId}
               </div>
             </div>
             <div>
