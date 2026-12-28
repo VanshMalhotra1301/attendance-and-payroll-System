@@ -304,7 +304,7 @@ export class LeaveService {
     });
 
     for (const date of workingDates) {
-      const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, date);
+      const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, date, employee.id);
       if (locked) {
         throw new AppError(
           'PAYROLL_PERIOD_LOCKED',
@@ -484,7 +484,7 @@ export class LeaveService {
     });
 
     for (const date of workingDates) {
-      const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, date);
+      const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, date, req.employeeId);
       if (locked) {
         throw new AppError(
           'PAYROLL_PERIOD_LOCKED',
@@ -644,7 +644,7 @@ export class LeaveService {
     });
 
     for (const date of workingDates) {
-      const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, date);
+      const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, date, req.employeeId);
       if (locked) {
         throw new AppError(
           'PAYROLL_PERIOD_LOCKED',

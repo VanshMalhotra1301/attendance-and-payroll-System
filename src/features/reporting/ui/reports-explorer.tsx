@@ -74,6 +74,7 @@ export const REPORT_CATALOG: ReadonlyArray<{
   { type: 'EMPLOYEE_DIRECTORY', slug: 'employee-directory', shortLabel: 'Employee Directory Export', group: 'employee' },
   { type: 'LEAVE_SUMMARY', slug: 'leave-summary', shortLabel: 'Leave Summary', group: 'employee' },
   { type: 'MONTHLY_PAYROLL', slug: 'monthly-payroll', shortLabel: 'Monthly Payroll (Fixed 30d)', group: 'payroll' },
+  { type: 'SALARY_LEDGER', slug: 'salary-ledger', shortLabel: 'Salary Ledger (Consolidated)', group: 'payroll' },
   { type: 'SALARY_PAYMENTS', slug: 'salary-payments', shortLabel: 'Salary Payments', group: 'payroll' },
   { type: 'ADVANCES', slug: 'advances', shortLabel: 'Advances', group: 'payroll' },
   { type: 'SALARY_HISTORY', slug: 'salary-history', shortLabel: 'Salary History', group: 'payroll' },

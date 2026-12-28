@@ -26,15 +26,35 @@ export interface PayrollRepository {
   listRuns(ctx: OrgContext, pagination: PaginationParams): Promise<PaginatedResult<PayrollRun>>;
   findRunById(ctx: OrgContext, runId: string, tx?: TransactionScope): Promise<PayrollRun | null>;
   findActiveRunByPeriod(ctx: OrgContext, year: number, month: number): Promise<PayrollRun | null>;
-  isDateLockedByFinalizedPayroll(ctx: OrgContext, date: LocalDateString): Promise<boolean>;
+  isDateLockedByFinalizedPayroll(
+    ctx: OrgContext,
+    date: LocalDateString,
+    employeeId?: string,
+  ): Promise<boolean>;
   saveRun(ctx: OrgContext, run: PayrollRun, expectedVersion?: number, tx?: TransactionScope): Promise<void>;
 
-  listEntriesForRun(ctx: OrgContext, payrollRunId: string): Promise<readonly PayrollEntry[]>;
+  listEntriesForRun(
+    ctx: OrgContext,
+    payrollRunId: string,
+    tx?: TransactionScope,
+  ): Promise<readonly PayrollEntry[]>;
   listEntriesForRuns(
     ctx: OrgContext,
     payrollRunIds: readonly string[],
+    tx?: TransactionScope,
+  ): Promise<readonly PayrollEntry[]>;
+  listEntriesForEmployee(
+    ctx: OrgContext,
+    employeeId: string,
+    tx?: TransactionScope,
   ): Promise<readonly PayrollEntry[]>;
   findEntryById(ctx: OrgContext, entryId: string, tx?: TransactionScope): Promise<PayrollEntry | null>;
+  findEntryByRunAndEmployee(
+    ctx: OrgContext,
+    payrollRunId: string,
+    employeeId: string,
+    tx?: TransactionScope,
+  ): Promise<PayrollEntry | null>;
   lockEntryForPayment(ctx: OrgContext, entryId: string, tx: TransactionScope): Promise<void>;
   saveEntry(ctx: OrgContext, entry: PayrollEntry, tx?: TransactionScope): Promise<void>;
   saveEntriesForRun(ctx: OrgContext, payrollRunId: string, entries: readonly PayrollEntry[], tx?: TransactionScope): Promise<void>;
@@ -51,6 +71,11 @@ export interface PayrollRepository {
   listSalaryPayments(
     ctx: OrgContext,
     filter: { readonly payrollRunId?: string; readonly employeeId?: string },
+    tx?: TransactionScope,
+  ): Promise<readonly SalaryPayment[]>;
+  listSalaryPaymentsByBatchId(
+    ctx: OrgContext,
+    paymentBatchId: string,
     tx?: TransactionScope,
   ): Promise<readonly SalaryPayment[]>;
   findSalaryPaymentByIdempotencyKey(ctx: OrgContext, idempotencyKey: string, tx?: TransactionScope): Promise<SalaryPayment | null>;

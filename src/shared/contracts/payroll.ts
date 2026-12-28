@@ -26,6 +26,7 @@ export const PayrollRunStatusSchema = z.enum([
   'VOIDED',
 ]);
 export const PaymentSettlementStatusSchema = z.enum(['PENDING', 'PARTIAL', 'PAID']);
+export const PaymentAllocationModeSchema = z.enum(['SINGLE', 'OLDEST_FIRST', 'MANUAL']);
 export const SalaryPaymentStatusSchema = z.enum([
   'PENDING',
   'PROCESSING',
@@ -134,6 +135,85 @@ export const RecordSalaryPaymentSchema = z.object({
 });
 export type RecordSalaryPaymentRequest = z.infer<typeof RecordSalaryPaymentSchema>;
 
+export const YearMonthPeriodSchema = z.object({
+  year: z.number().int().min(2000).max(2100),
+  month: z.number().int().min(1).max(12),
+});
+export type YearMonthPeriodInput = z.infer<typeof YearMonthPeriodSchema>;
+
+export const ProcessEmployeePendingMonthsSchema = z.object({
+  employeeId: UuidSchema,
+  periods: z.array(YearMonthPeriodSchema).min(1).max(24),
+  policyId: UuidSchema.optional(),
+  autoFinalize: z.boolean().default(true),
+  acknowledgeWarnings: z.boolean().default(false),
+  idempotencyKey: z.string().trim().max(128).optional(),
+});
+export type ProcessEmployeePendingMonthsRequest = z.infer<typeof ProcessEmployeePendingMonthsSchema>;
+
+export const FinalizePayrollEntrySchema = z.object({
+  acknowledgeWarnings: z.boolean().default(false),
+});
+export type FinalizePayrollEntryRequest = z.infer<typeof FinalizePayrollEntrySchema>;
+
+export const ManualMonthAllocationItemSchema = z.object({
+  payrollEntryId: UuidSchema,
+  amountMinor: NonNegativeMoneyMinorSchema.min(1, {
+    message: 'Allocated month amount must be greater than zero.',
+  }),
+});
+
+export const RecordAllocatedSalaryPaymentSchema = z
+  .object({
+    employeeId: UuidSchema,
+    amountMinor: NonNegativeMoneyMinorSchema.min(1, {
+      message: 'Payment amount must be greater than zero.',
+    }),
+    paymentDate: LocalDateSchema,
+    paymentMethod: PaymentMethodSchema,
+    allocationMode: z.enum(['OLDEST_FIRST', 'MANUAL']).default('OLDEST_FIRST'),
+    allocations: z.array(ManualMonthAllocationItemSchema).optional(),
+    referenceNumber: z.string().trim().max(120).optional(),
+    remarks: z.string().trim().max(500).optional(),
+    paidAt: z.string().datetime().optional(),
+    idempotencyKey: z.string().trim().max(128).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.allocationMode === 'MANUAL') {
+      if (!val.allocations || val.allocations.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Provide at least one month allocation when using Manual allocation mode.',
+          path: ['allocations'],
+        });
+        return;
+      }
+      const seen = new Set<string>();
+      for (const item of val.allocations) {
+        if (seen.has(item.payrollEntryId)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Duplicate payroll entry allocation in request.',
+            path: ['allocations'],
+          });
+          return;
+        }
+        seen.add(item.payrollEntryId);
+      }
+      const allocatedSum = val.allocations.reduce((sum, item) => sum + item.amountMinor, 0);
+      if (allocatedSum !== val.amountMinor) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Sum of allocated month amounts must equal the payment amount.',
+          path: ['allocations'],
+        });
+      }
+    }
+  });
+export type RecordAllocatedSalaryPaymentRequest = z.infer<
+  typeof RecordAllocatedSalaryPaymentSchema
+>;
+
 export const CreateEmployeeAdvanceSchema = z.object({
   employeeId: UuidSchema,
   amountMinor: NonNegativeMoneyMinorSchema.min(100, {
@@ -218,6 +298,9 @@ export interface PayrollEntryDto {
   paidAmountMinor: number;
   remainingAmountMinor: number;
   paymentStatus: z.infer<typeof PaymentSettlementStatusSchema>;
+  entryStatus?: z.infer<typeof PayrollRunStatusSchema>;
+  isFinalized?: boolean;
+  finalizedAt?: string | null;
   warnings: readonly string[];
   lineItems: readonly PayrollEntryLineItemDto[];
 }
@@ -281,10 +364,13 @@ export interface SalaryPaymentDto {
   amountMinor: number;
   paymentDate: string;
   paymentMethod: z.infer<typeof PaymentMethodSchema>;
+  allocationMode?: z.infer<typeof PaymentAllocationModeSchema>;
+  paymentBatchId?: string | null;
   status: z.infer<typeof SalaryPaymentStatusSchema>;
   referenceNumber: string | null;
   remarks: string | null;
   paidAt: string | null;
+  processedByUserId?: string | null;
   version: number;
 }
 
@@ -314,4 +400,177 @@ export interface PayrollRunDetailDto {
   run: PayrollRunDto;
   entries: PayrollEntryDto[];
   payments: SalaryPaymentDto[];
+}
+
+export interface SalaryPaymentAllocationItemDto {
+  paymentId: string;
+  payrollRunId: string;
+  payrollEntryId: string;
+  year: number;
+  month: number;
+  period: string;
+  amountMinor: number;
+  remainingAfterMinor: number;
+  paymentStatus: z.infer<typeof PaymentSettlementStatusSchema>;
+}
+
+export interface SalaryPaymentBatchDto {
+  paymentBatchId: string;
+  employeeId: string;
+  employeeCode?: string;
+  employeeName?: string;
+  currency: string;
+  totalAmountMinor: number;
+  paymentDate: string;
+  paymentMethod: z.infer<typeof PaymentMethodSchema>;
+  allocationMode: z.infer<typeof PaymentAllocationModeSchema>;
+  referenceNumber: string | null;
+  remarks: string | null;
+  processedByUserId: string | null;
+  allocatedMonthsLabel: string;
+  allocations: SalaryPaymentAllocationItemDto[];
+  payments: SalaryPaymentDto[];
+}
+
+export interface SalaryLedgerMonthRowDto {
+  payrollRunId: string;
+  payrollEntryId: string;
+  year: number;
+  month: number;
+  period: string;
+  monthLabel: string;
+  entryStatus: z.infer<typeof PayrollRunStatusSchema>;
+  isFinalized: boolean;
+  finalizedAt: string | null;
+  monthlySalaryMinor: number;
+  dailySalaryMinor: number;
+  presentDays: number;
+  halfDays: number;
+  absentDays: number;
+  paidLeaveDays: number;
+  unpaidLeaveDays: number;
+  holidayDays: number;
+  payableDays: number;
+  attendanceSalaryMinor: number;
+  bonusMinor: number;
+  advanceDeductedMinor: number;
+  otherDeductionsMinor: number;
+  grossEarningsMinor: number;
+  totalDeductionsMinor: number;
+  netPayMinor: number;
+  paidAmountMinor: number;
+  remainingAmountMinor: number;
+  paymentStatus: z.infer<typeof PaymentSettlementStatusSchema>;
+  latestPaymentDate: string | null;
+  payslipId: string | null;
+  warnings: readonly string[];
+}
+
+export type UnprocessedMonthReadiness =
+  | 'READY'
+  | 'MISSING_SALARY'
+  | 'MISSING_ATTENDANCE'
+  | 'MISSING_SALARY_AND_ATTENDANCE';
+
+export interface UnprocessedPendingMonthDto {
+  year: number;
+  month: number;
+  period: string;
+  monthLabel: string;
+  periodStart: string;
+  periodEnd: string;
+  hasPayrollRunForPeriod: boolean;
+  existingRunId: string | null;
+  existingRunStatus: z.infer<typeof PayrollRunStatusSchema> | null;
+  hasSalaryPackage: boolean;
+  effectiveMonthlySalaryMinor: number | null;
+  attendanceRecordCount: number;
+  expectedAttendanceWindowDays: number;
+  hasMissingAttendance: boolean;
+  pendingAdvanceMinor: number;
+  readiness: UnprocessedMonthReadiness;
+  notices: readonly string[];
+}
+
+export interface EmployeeSalaryLedgerDto {
+  employee: {
+    id: string;
+    employeeCode: string;
+    fullName: string;
+    departmentName: string;
+    designationTitle: string;
+    joiningDate: string;
+    terminationDate: string | null;
+    status: string;
+  };
+  currency: string;
+  summary: {
+    totalPayableMinor: number;
+    totalPaidMinor: number;
+    totalOutstandingMinor: number;
+    finalizedMonthsCount: number;
+    unpaidMonthsCount: number;
+    draftMonthsCount: number;
+    unprocessedMonthsCount: number;
+    latestPaymentDate: string | null;
+    pendingAdvanceBalanceMinor: number;
+  };
+  months: SalaryLedgerMonthRowDto[];
+  unprocessedMonths: UnprocessedPendingMonthDto[];
+  payments: SalaryPaymentDto[];
+  advances: EmployeeAdvanceDto[];
+}
+
+export interface EmployeeSalaryLedgerSummaryRowDto {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  departmentName: string;
+  status: string;
+  finalizedMonthsCount: number;
+  unpaidMonthsCount: number;
+  draftMonthsCount: number;
+  unprocessedMonthsCount: number;
+  totalPayableMinor: number;
+  totalPaidMinor: number;
+  totalOutstandingMinor: number;
+  latestPaymentDate: string | null;
+  pendingAdvanceBalanceMinor: number;
+  oldestUnpaidPeriod: string | null;
+  isOverdue: boolean;
+  overallPaymentStatus: 'PENDING' | 'PARTIAL' | 'PAID' | 'NO_FINALIZED_PAYROLL';
+}
+
+export interface SalaryLedgerOverviewDto {
+  currency: string;
+  asOfDate: string;
+  totals: {
+    totalPayableMinor: number;
+    totalPaidMinor: number;
+    totalOutstandingMinor: number;
+    employeesWithOutstandingCount: number;
+    overdueEmployeesCount: number;
+    unprocessedEmployeeMonthsCount: number;
+  };
+  employees: EmployeeSalaryLedgerSummaryRowDto[];
+  recentPayments: SalaryPaymentDto[];
+}
+
+export interface ProcessPendingMonthsResultDto {
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  processedMonths: Array<{
+    period: string;
+    payrollRunId: string;
+    payrollEntryId: string;
+    entryStatus: z.infer<typeof PayrollRunStatusSchema>;
+    isFinalized: boolean;
+    netPayMinor: number;
+    warnings: readonly string[];
+  }>;
+  skippedMonths: Array<{
+    period: string;
+    reason: string;
+  }>;
 }

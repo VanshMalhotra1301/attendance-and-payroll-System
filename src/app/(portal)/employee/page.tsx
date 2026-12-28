@@ -48,6 +48,7 @@ export default async function EmployeePortalPage({
         payslips={data.payslips}
         salaryPayments={data.salaryPayments}
         initialAdvances={data.advances}
+        salaryLedger={data.salaryLedger}
         bonuses={data.bonusItems}
         initialNotifications={data.notifications}
       />

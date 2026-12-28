@@ -39,6 +39,10 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     path.join(root, 'prisma/migrations/0010_partial_salary_payment_date_remarks/migration.sql'),
     'utf8',
   );
+  const migration0011 = fs.readFileSync(
+    path.join(root, 'prisma/migrations/0011_salary_ledger_payment_allocations/migration.sql'),
+    'utf8',
+  );
 
   it('includes single-organisation models, strictly 3-role enum, fixed-30 payroll decimals & removes shifts cleanly', () => {
     const requiredModels = [
@@ -102,6 +106,11 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     expect(migration0009).toContain("'PARTIALLY_RECOVERED'");
     expect(migration0010).toContain('ADD COLUMN IF NOT EXISTS "paymentDate" DATE');
     expect(migration0010).toContain('ADD COLUMN IF NOT EXISTS "remarks" TEXT');
+    expect(migration0011).toContain('PaymentAllocationMode');
+    expect(migration0011).toContain('ADD COLUMN IF NOT EXISTS "paymentBatchId" UUID');
+    expect(migration0011).toContain('ADD COLUMN IF NOT EXISTS "finalizedAt" TIMESTAMPTZ(6)');
+    expect(schemaText).toContain('enum PaymentAllocationMode {');
+    expect(schemaText).toContain('paymentBatchId');
     expect(schemaText).toContain('advanceDate');
     expect(schemaText).toContain('applicableYear');
     expect(schemaText).toContain('PARTIALLY_RECOVERED');

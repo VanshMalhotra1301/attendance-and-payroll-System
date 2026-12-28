@@ -14,6 +14,7 @@ export type PayrollRunStatus =
   | 'VOIDED';
 export type SalaryPaymentStatus = 'PENDING' | 'PROCESSING' | 'PAID' | 'FAILED' | 'REVERSED';
 export type PaymentSettlementStatus = 'PENDING' | 'PARTIAL' | 'PAID';
+export type PaymentAllocationMode = 'SINGLE' | 'OLDEST_FIRST' | 'MANUAL';
 export type PaymentMethod = 'BANK_TRANSFER' | 'UPI' | 'ACH' | 'NEFT_RTGS' | 'CHEQUE' | 'CASH' | 'OTHER';
 export type AdvanceStatus = 'ISSUED' | 'OUTSTANDING' | 'PARTIALLY_RECOVERED' | 'DEDUCTED';
 
@@ -132,6 +133,9 @@ export interface PayrollEntry {
   readonly otherDeductionsMinor: bigint;
   readonly netPayMinor: bigint;
   readonly warningsJson: readonly string[] | null;
+  readonly status?: PayrollRunStatus;
+  readonly finalizedAt?: Date | null;
+  readonly finalizedByUserId?: string | null;
   readonly lineItems: readonly PayrollEntryLineItem[];
   readonly createdAt: Date;
   readonly updatedAt: Date;
@@ -162,6 +166,8 @@ export interface SalaryPayment {
   readonly amountMinor: bigint;
   readonly paymentDate: LocalDateString;
   readonly paymentMethod: PaymentMethod;
+  readonly allocationMode?: PaymentAllocationMode;
+  readonly paymentBatchId?: string | null;
   readonly status: SalaryPaymentStatus;
   readonly referenceNumber: string | null;
   readonly remarks: string | null;
@@ -250,4 +256,71 @@ export function derivePaymentSettlementStatus(
   if (paidAmountMinor <= 0n) return 'PENDING';
   if (paidAmountMinor < netPayMinor) return 'PARTIAL';
   return 'PAID';
+}
+
+export function isPayrollEntryFinalized(
+  entry: { readonly status?: PayrollRunStatus; readonly finalizedAt?: Date | null },
+  run?: { readonly status: PayrollRunStatus },
+): boolean {
+  const effectiveStatus = entry.status ?? run?.status ?? 'CALCULATED';
+  return (
+    effectiveStatus === 'FINALIZED' ||
+    effectiveStatus === 'PAID' ||
+    entry.finalizedAt != null
+  );
+}
+
+export interface UnpaidLedgerAllocationCandidate {
+  readonly payrollEntryId: string;
+  readonly payrollRunId: string;
+  readonly year: number;
+  readonly month: number;
+  readonly remainingAmountMinor: bigint;
+}
+
+export interface ComputedPaymentAllocation {
+  readonly payrollEntryId: string;
+  readonly payrollRunId: string;
+  readonly year: number;
+  readonly month: number;
+  readonly amountMinor: bigint;
+  readonly remainingBeforeMinor: bigint;
+  readonly remainingAfterMinor: bigint;
+}
+
+/**
+ * Deterministically allocate a payment across unpaid finalized payroll months
+ * starting from the oldest outstanding month first (FIFO).
+ */
+export function allocatePaymentOldestFirst(
+  candidates: readonly UnpaidLedgerAllocationCandidate[],
+  paymentAmountMinor: bigint,
+): readonly ComputedPaymentAllocation[] {
+  if (paymentAmountMinor <= 0n) return [];
+  const sorted = [...candidates]
+    .filter((c) => c.remainingAmountMinor > 0n)
+    .sort((a, b) => compareYearMonth(a.year, a.month, b.year, b.month));
+
+  let remainingToAllocate = paymentAmountMinor;
+  const result: ComputedPaymentAllocation[] = [];
+
+  for (const candidate of sorted) {
+    if (remainingToAllocate <= 0n) break;
+    const alloc =
+      remainingToAllocate >= candidate.remainingAmountMinor
+        ? candidate.remainingAmountMinor
+        : remainingToAllocate;
+    result.push({
+      payrollEntryId: candidate.payrollEntryId,
+      payrollRunId: candidate.payrollRunId,
+      year: candidate.year,
+      month: candidate.month,
+      amountMinor: alloc,
+      remainingBeforeMinor: candidate.remainingAmountMinor,
+      remainingAfterMinor: candidate.remainingAmountMinor - alloc,
+    });
+    remainingToAllocate -= alloc;
+  }
+
+  return result;
 }

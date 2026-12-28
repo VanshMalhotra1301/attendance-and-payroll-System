@@ -127,6 +127,12 @@ enum PayrollRunStatus {
   VOIDED
 }
 
+enum PaymentAllocationMode {
+  SINGLE
+  OLDEST_FIRST
+  MANUAL
+}
+
 enum SalaryPaymentStatus {
   PENDING
   PROCESSING
@@ -858,10 +864,13 @@ model PayrollEntry {
   otherDeductionsMinor   BigInt   @default(0)
   otherDeductionsDecimal Decimal  @default(0) @db.Decimal(14, 2)
   netPayMinor            BigInt
-  netPayDecimal          Decimal  @default(0) @db.Decimal(14, 2)
+  netPayDecimal          Decimal          @default(0) @db.Decimal(14, 2)
   warningsJson           Json?
-  createdAt            DateTime @default(now()) @db.Timestamptz(6)
-  updatedAt            DateTime @updatedAt @db.Timestamptz(6)
+  status                 PayrollRunStatus @default(CALCULATED)
+  finalizedAt            DateTime?        @db.Timestamptz(6)
+  finalizedByUserId      String?          @db.Uuid
+  createdAt              DateTime         @default(now()) @db.Timestamptz(6)
+  updatedAt              DateTime         @updatedAt @db.Timestamptz(6)
 
   payrollRun        PayrollRun             @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
   employee          Employee               @relation(fields: [employeeId], references: [id], onDelete: Restrict)
@@ -873,6 +882,7 @@ model PayrollEntry {
 
   @@unique([payrollRunId, employeeId])
   @@index([employeeId])
+  @@index([employeeId, status])
   @@map("payroll_entries")
 }
 
@@ -930,18 +940,20 @@ model SalaryPayment {
   currency          String              @default("INR") @db.Char(3)
   amountMinor       BigInt
   amountDecimal     Decimal             @default(0) @db.Decimal(14, 2)
-  paymentDate       DateTime            @db.Date
-  paymentMethod     PaymentMethod       @default(BANK_TRANSFER)
-  status            SalaryPaymentStatus @default(PENDING)
-  referenceNumber   String?             @db.VarChar(120)
-  remarks           String?             @db.Text
-  idempotencyKey    String?             @unique @db.VarChar(128)
-  paidAt            DateTime?           @db.Timestamptz(6)
-  failureReason     String?             @db.Text
-  processedByUserId String?             @db.Uuid
-  version           Int                 @default(1)
-  createdAt         DateTime            @default(now()) @db.Timestamptz(6)
-  updatedAt         DateTime            @updatedAt @db.Timestamptz(6)
+  paymentDate       DateTime              @db.Date
+  paymentMethod     PaymentMethod         @default(BANK_TRANSFER)
+  allocationMode    PaymentAllocationMode @default(SINGLE)
+  paymentBatchId    String?               @db.Uuid
+  status            SalaryPaymentStatus   @default(PENDING)
+  referenceNumber   String?               @db.VarChar(120)
+  remarks           String?               @db.Text
+  idempotencyKey    String?               @unique @db.VarChar(128)
+  paidAt            DateTime?             @db.Timestamptz(6)
+  failureReason     String?               @db.Text
+  processedByUserId String?               @db.Uuid
+  version           Int                   @default(1)
+  createdAt         DateTime              @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime              @updatedAt @db.Timestamptz(6)
 
   payrollRun   PayrollRun   @relation(fields: [payrollRunId], references: [id], onDelete: Restrict)
   payrollEntry PayrollEntry @relation(fields: [payrollEntryId], references: [id], onDelete: Restrict)
@@ -950,6 +962,7 @@ model SalaryPayment {
   @@index([payrollRunId, status])
   @@index([payrollEntryId, status])
   @@index([employeeId, payrollRunId, status])
+  @@index([paymentBatchId])
   @@index([paymentDate(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
   @@map("salary_payments")

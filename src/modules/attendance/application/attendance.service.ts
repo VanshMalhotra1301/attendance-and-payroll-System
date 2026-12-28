@@ -152,7 +152,11 @@ export class AttendanceService {
     const { timeZone } = await this.resolveOrganisationSchedule(ctx, employee);
     const attendanceDate = resolveDayWiseAttendanceDate(now, timeZone);
 
-    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, attendanceDate);
+    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(
+      ctx,
+      attendanceDate,
+      employee.id,
+    );
     if (locked) {
       throw new AppError(
         'PAYROLL_PERIOD_LOCKED',
@@ -331,7 +335,11 @@ export class AttendanceService {
     );
 
     const attendanceDate = asLocalDate(input.attendanceDate);
-    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, attendanceDate);
+    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(
+      ctx,
+      attendanceDate,
+      input.employeeId,
+    );
     if (locked) {
       throw new AppError(
         'PAYROLL_PERIOD_LOCKED',
@@ -423,12 +431,18 @@ export class AttendanceService {
     );
 
     const attendanceDate = asLocalDate(input.attendanceDate);
-    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, attendanceDate);
-    if (locked) {
-      throw new AppError(
-        'PAYROLL_PERIOD_LOCKED',
-        `Attendance date ${attendanceDate} is locked by a finalized payroll run.`,
+    for (const entry of input.entries) {
+      const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(
+        ctx,
+        attendanceDate,
+        entry.employeeId,
       );
+      if (locked) {
+        throw new AppError(
+          'PAYROLL_PERIOD_LOCKED',
+          `Attendance date ${attendanceDate} is locked by a finalized payroll run.`,
+        );
+      }
     }
 
     const seenIds = new Set<string>();
@@ -540,7 +554,11 @@ export class AttendanceService {
       throw new AppError('NOT_FOUND', 'Attendance record not found.');
     }
 
-    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, existing.attendanceDate);
+    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(
+      ctx,
+      existing.attendanceDate,
+      existing.employeeId,
+    );
     if (locked) {
       throw new AppError(
         'PAYROLL_PERIOD_LOCKED',
@@ -633,7 +651,11 @@ export class AttendanceService {
     }
 
     const attendanceDate = asLocalDate(input.attendanceDate);
-    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, attendanceDate);
+    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(
+      ctx,
+      attendanceDate,
+      employee.id,
+    );
     if (locked) {
       throw new AppError(
         'PAYROLL_PERIOD_LOCKED',
@@ -751,7 +773,11 @@ export class AttendanceService {
       throw new AppError('CONFLICT', `Regularization request is already ${req.status}.`);
     }
 
-    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(ctx, req.attendanceDate);
+    const locked = await this.payrollRepo.isDateLockedByFinalizedPayroll(
+      ctx,
+      req.attendanceDate,
+      req.employeeId,
+    );
     if (locked) {
       throw new AppError(
         'PAYROLL_PERIOD_LOCKED',

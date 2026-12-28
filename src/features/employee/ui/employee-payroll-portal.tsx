@@ -2,7 +2,12 @@
 
 import { useState } from 'react';
 import { Banknote, Eye, FileDown } from 'lucide-react';
-import type { EmployeeAdvanceDto, PayslipDto, SalaryPaymentDto } from '@shared/contracts';
+import type {
+  EmployeeAdvanceDto,
+  EmployeeSalaryLedgerDto,
+  PayslipDto,
+  SalaryPaymentDto,
+} from '@shared/contracts';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
@@ -20,14 +25,113 @@ export interface EmployeePayrollPortalProps {
   payslips: readonly PayslipDto[];
   payments: readonly SalaryPaymentDto[];
   initialAdvances: readonly EmployeeAdvanceDto[];
+  salaryLedger?: EmployeeSalaryLedgerDto | null;
 }
 
 export function EmployeePayrollPortal(props: EmployeePayrollPortalProps) {
   const { toast } = useToast();
   const [viewingSlip, setViewingSlip] = useState<PayslipDto | null>(null);
+  const ledger = props.salaryLedger;
 
   return (
-    <Card>
+    <div className="space-y-4">
+      {ledger && (
+        <Card>
+          <CardHeader>
+            <CardTitle>My Month-Wise Salary Ledger</CardTitle>
+            <CardDescription>
+              Cumulative payable salary, payments received, and remaining balance across finalized payroll months.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-lg border p-3">
+                <div className="text-[11px] text-muted-foreground">Total Salary Payable</div>
+                <div className="mt-1 text-lg font-semibold tabular-nums">
+                  {formatMoneyMinorClient(ledger.summary.totalPayableMinor, ledger.currency)}
+                </div>
+              </div>
+              <div className="rounded-lg border p-3">
+                <div className="text-[11px] text-muted-foreground">Total Amount Paid</div>
+                <div className="mt-1 text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {formatMoneyMinorClient(ledger.summary.totalPaidMinor, ledger.currency)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
+                <div className="text-[11px] text-muted-foreground">Total Outstanding</div>
+                <div className="mt-1 text-lg font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                  {formatMoneyMinorClient(ledger.summary.totalOutstandingMinor, ledger.currency)}
+                </div>
+              </div>
+              <div className="rounded-lg border p-3">
+                <div className="text-[11px] text-muted-foreground">Pending Advance Balance</div>
+                <div className="mt-1 text-lg font-semibold tabular-nums">
+                  {formatMoneyMinorClient(ledger.summary.pendingAdvanceBalanceMinor, ledger.currency)}
+                </div>
+              </div>
+            </div>
+
+            {ledger.months.length > 0 && (
+              <div className="overflow-x-auto rounded-md border">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Month</TableHead>
+                      <TableHead className="text-right">Monthly (/30)</TableHead>
+                      <TableHead className="text-right">Payable Days</TableHead>
+                      <TableHead className="text-right">Net Salary</TableHead>
+                      <TableHead className="text-right">Paid</TableHead>
+                      <TableHead className="text-right">Remaining</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Last Payment</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {ledger.months
+                      .filter((m) => m.isFinalized)
+                      .map((m) => (
+                        <TableRow key={m.payrollEntryId}>
+                          <TableCell className="text-xs font-medium">{m.monthLabel}</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">
+                            {formatMoneyMinorClient(m.monthlySalaryMinor, ledger.currency)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">{m.payableDays}d</TableCell>
+                          <TableCell className="text-right tabular-nums text-xs font-semibold">
+                            {formatMoneyMinorClient(m.netPayMinor, ledger.currency)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs text-emerald-700 dark:text-emerald-400">
+                            {formatMoneyMinorClient(m.paidAmountMinor, ledger.currency)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs font-semibold">
+                            {formatMoneyMinorClient(m.remainingAmountMinor, ledger.currency)}
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant={
+                                m.paymentStatus === 'PAID'
+                                  ? 'success'
+                                  : m.paymentStatus === 'PARTIAL'
+                                    ? 'warning'
+                                    : 'secondary'
+                              }
+                            >
+                              {m.paymentStatus}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="tabular-nums text-xs text-muted-foreground">
+                            {m.latestPaymentDate ?? '—'}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -217,5 +321,6 @@ export function EmployeePayrollPortal(props: EmployeePayrollPortalProps) {
 
       <PayslipViewerDialog payslip={viewingSlip} onClose={() => setViewingSlip(null)} />
     </Card>
+    </div>
   );
 }

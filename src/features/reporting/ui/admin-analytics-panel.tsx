@@ -207,9 +207,22 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
           <CardContent className="text-xs text-muted-foreground tabular-nums">
             {analytics.canViewPayrollMetrics &&
             kpis.pendingSalaryPaymentsCount !== null &&
-            kpis.activeAdvancesOutstandingMinor !== null
-              ? `${kpis.pendingSalaryPaymentsCount} entries due · Advances: ${formatMoneyMinorClient(kpis.activeAdvancesOutstandingMinor, analytics.currency)}`
-              : 'Authorised payroll role required'}
+            kpis.activeAdvancesOutstandingMinor !== null ? (
+              <div className="space-y-0.5">
+                <div>
+                  {kpis.pendingSalaryPaymentsCount} unpaid entry(ies) · Overdue Staff:{' '}
+                  {kpis.overdueSalaryEmployeesCount ?? 0}
+                </div>
+                <div>
+                  All-Month Payable:{' '}
+                  {formatMoneyMinorClient(kpis.accumulatedPayableSalaryMinor ?? 0, analytics.currency)}{' '}
+                  · Advances:{' '}
+                  {formatMoneyMinorClient(kpis.activeAdvancesOutstandingMinor, analytics.currency)}
+                </div>
+              </div>
+            ) : (
+              'Authorised payroll role required'
+            )}
           </CardContent>
         </Card>
       </div>
@@ -363,10 +376,93 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
         {analytics.canViewPayrollMetrics && (
           <Card className="lg:col-span-6">
             <CardHeader>
-              <CardTitle>Employee-Wise Payable Salary (Fixed 30-Day Basis)</CardTitle>
-              <CardDescription>Daily rate = Monthly Fixed Salary / 30 · Live or finalized run register</CardDescription>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle>Employee-Wise Payable &amp; Outstanding Ledger</CardTitle>
+                  <CardDescription>
+                    Current month (Fixed /30) plus accumulated pending balance across all finalized months
+                  </CardDescription>
+                </div>
+                <Button size="sm" variant="outline" asChild>
+                  <Link href="/admin/salary-ledger">Open Salary Ledger</Link>
+                </Button>
+              </div>
             </CardHeader>
-            <CardContent className="overflow-x-auto">
+            <CardContent className="space-y-4 overflow-x-auto">
+              {analytics.employeeOutstandingSummary.length > 0 && (
+                <div className="rounded-md border p-2.5">
+                  <div className="mb-2 flex items-center justify-between text-xs font-semibold">
+                    <span>Accumulated Pending Salary Across Months</span>
+                    <span className="tabular-nums text-amber-700 dark:text-amber-400">
+                      Total Pending:{' '}
+                      {formatMoneyMinorClient(
+                        kpis.accumulatedOutstandingSalaryMinor ?? 0,
+                        analytics.currency,
+                      )}
+                    </span>
+                  </div>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Employee</TableHead>
+                        <TableHead className="text-right">Unpaid Months</TableHead>
+                        <TableHead className="text-right">Payable</TableHead>
+                        <TableHead className="text-right">Paid</TableHead>
+                        <TableHead className="text-right">Outstanding</TableHead>
+                        <TableHead className="text-right">Status</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {analytics.employeeOutstandingSummary.slice(0, 8).map((row) => (
+                        <TableRow key={row.employeeId}>
+                          <TableCell className="text-xs font-medium">
+                            <Link
+                              href={`/admin/salary-ledger?employeeId=${row.employeeId}`}
+                              className="hover:underline"
+                            >
+                              {row.employeeCode} · {row.fullName}
+                            </Link>
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">
+                            {row.unpaidMonthsCount}/{row.finalizedMonthsCount}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs">
+                            {formatMoneyMinorClient(row.totalPayableMinor, analytics.currency)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs text-emerald-700 dark:text-emerald-400">
+                            {formatMoneyMinorClient(row.totalPaidMinor, analytics.currency)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-xs font-semibold">
+                            {formatMoneyMinorClient(row.totalOutstandingMinor, analytics.currency)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="inline-flex items-center gap-1">
+                              {row.isOverdue && (
+                                <Badge variant="destructive" className="text-[10px]">
+                                  OVERDUE
+                                </Badge>
+                              )}
+                              <Badge
+                                variant={
+                                  row.overallStatus === 'PAID'
+                                    ? 'success'
+                                    : row.overallStatus === 'PARTIAL'
+                                      ? 'warning'
+                                      : 'secondary'
+                                }
+                                className="text-[10px]"
+                              >
+                                {row.overallStatus}
+                              </Badge>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+
               {analytics.employeePayableSummary.length === 0 ? (
                 <EmptyState title="No salary summary yet" description="Assign salary packages or generate a payroll run." />
               ) : (
@@ -452,6 +548,7 @@ export function AdminAnalyticsPanel({ initialAnalytics }: AdminAnalyticsPanelPro
                   ...(analytics.canViewPayrollMetrics
                     ? ([
                         ['MONTHLY_PAYROLL', 'Monthly Payroll'],
+                        ['SALARY_LEDGER', 'Salary Ledger'],
                         ['SALARY_PAYMENTS', 'Salary Payments'],
                         ['ADVANCES', 'Advances'],
                         ['SALARY_HISTORY', 'Salary History'],

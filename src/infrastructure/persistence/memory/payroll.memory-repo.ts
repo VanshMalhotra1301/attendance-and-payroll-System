@@ -5,16 +5,17 @@ import {
   type PaginationParams,
   type TransactionScope,
 } from '@shared/persistence';
-import type {
-  AdvanceRepayment,
-  EmployeeAdvance,
-  PayrollEntry,
-  PayrollPolicy,
-  PayrollRun,
-  Payslip,
-  SalaryComponent,
-  SalaryPayment,
-  SalaryStructureTemplate,
+import {
+  isPayrollEntryFinalized,
+  type AdvanceRepayment,
+  type EmployeeAdvance,
+  type PayrollEntry,
+  type PayrollPolicy,
+  type PayrollRun,
+  type Payslip,
+  type SalaryComponent,
+  type SalaryPayment,
+  type SalaryStructureTemplate,
 } from '@modules/payroll/domain/payroll';
 import type { PayrollRepository } from '@modules/payroll/repository/payroll.repository';
 import { assertExpectedVersion, type InMemoryDatabaseSnapshot } from './memory-store';
@@ -94,13 +95,26 @@ export class InMemoryPayrollRepository implements PayrollRepository {
     return found ? structuredClone(found) : null;
   }
 
-  async isDateLockedByFinalizedPayroll(_ctx: OrgContext, date: LocalDateString): Promise<boolean> {
-    return Array.from(this.store.payrollRuns.values()).some(
-      (r) =>
-        (r.status === 'FINALIZED' || r.status === 'PAID') &&
-        r.periodStart <= date &&
-        r.periodEnd >= date,
+  async isDateLockedByFinalizedPayroll(
+    _ctx: OrgContext,
+    date: LocalDateString,
+    employeeId?: string,
+  ): Promise<boolean> {
+    const matchingRuns = Array.from(this.store.payrollRuns.values()).filter(
+      (r) => r.status !== 'VOIDED' && r.periodStart <= date && r.periodEnd >= date,
     );
+    if (matchingRuns.length === 0) return false;
+
+    if (!employeeId) {
+      return matchingRuns.some((r) => r.status === 'FINALIZED' || r.status === 'PAID');
+    }
+
+    return matchingRuns.some((r) => {
+      const empEntry = Array.from(this.store.payrollEntries.values()).find(
+        (e) => e.payrollRunId === r.id && e.employeeId === employeeId,
+      );
+      return Boolean(empEntry && isPayrollEntryFinalized(empEntry, r));
+    });
   }
 
   async saveRun(_ctx: OrgContext, run: PayrollRun, expectedVersion?: number): Promise<void> {
@@ -139,8 +153,25 @@ export class InMemoryPayrollRepository implements PayrollRepository {
       .map((e) => structuredClone(e));
   }
 
+  async listEntriesForEmployee(_ctx: OrgContext, employeeId: string): Promise<readonly PayrollEntry[]> {
+    return Array.from(this.store.payrollEntries.values())
+      .filter((e) => e.employeeId === employeeId)
+      .map((e) => structuredClone(e));
+  }
+
   async findEntryById(_ctx: OrgContext, entryId: string): Promise<PayrollEntry | null> {
     const found = this.store.payrollEntries.get(entryId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async findEntryByRunAndEmployee(
+    _ctx: OrgContext,
+    payrollRunId: string,
+    employeeId: string,
+  ): Promise<PayrollEntry | null> {
+    const found = Array.from(this.store.payrollEntries.values()).find(
+      (e) => e.payrollRunId === payrollRunId && e.employeeId === employeeId,
+    );
     return found ? structuredClone(found) : null;
   }
 
@@ -225,6 +256,16 @@ export class InMemoryPayrollRepository implements PayrollRepository {
           b.paymentDate.localeCompare(a.paymentDate) ||
           b.createdAt.getTime() - a.createdAt.getTime(),
       )
+      .map((p) => structuredClone(p));
+  }
+
+  async listSalaryPaymentsByBatchId(
+    _ctx: OrgContext,
+    paymentBatchId: string,
+  ): Promise<readonly SalaryPayment[]> {
+    return Array.from(this.store.salaryPayments.values())
+      .filter((p) => p.paymentBatchId === paymentBatchId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
       .map((p) => structuredClone(p));
   }
 

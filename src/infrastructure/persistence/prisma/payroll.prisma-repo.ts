@@ -157,6 +157,9 @@ function mapEntry(
     otherDeductionsMinor: row.otherDeductionsMinor,
     netPayMinor: row.netPayMinor,
     warningsJson: Array.isArray(row.warningsJson) ? (row.warningsJson as string[]) : null,
+    status: row.status,
+    finalizedAt: row.finalizedAt,
+    finalizedByUserId: row.finalizedByUserId,
     lineItems: row.lineItems.map((item) => ({
       id: item.id,
       payrollEntryId: item.payrollEntryId,
@@ -201,6 +204,8 @@ function mapSalaryPayment(row: PrismaSalaryPayment): SalaryPayment {
     amountMinor: row.amountMinor,
     paymentDate: fromUtcDate(row.paymentDate),
     paymentMethod: row.paymentMethod,
+    allocationMode: row.allocationMode,
+    paymentBatchId: row.paymentBatchId,
     status: row.status,
     referenceNumber: row.referenceNumber,
     remarks: row.remarks,
@@ -488,17 +493,37 @@ export class PrismaPayrollRepository implements PayrollRepository {
   async isDateLockedByFinalizedPayroll(
     _ctx: OrgContext,
     date: LocalDateString,
+    employeeId?: string,
   ): Promise<boolean> {
     const db = this.uow.resolveExecutor();
     const target = toUtcDate(date);
-    const count = await db.payrollRun.count({
+    if (!employeeId) {
+      const count = await db.payrollRun.count({
+        where: {
+          status: { in: ['FINALIZED', 'PAID'] },
+          periodStart: { lte: target },
+          periodEnd: { gte: target },
+        },
+      });
+      return count > 0;
+    }
+
+    const finalizedEntryCount = await db.payrollEntry.count({
       where: {
-        status: { in: ['FINALIZED', 'PAID'] },
-        periodStart: { lte: target },
-        periodEnd: { gte: target },
+        employeeId,
+        payrollRun: {
+          status: { not: 'VOIDED' },
+          periodStart: { lte: target },
+          periodEnd: { gte: target },
+        },
+        OR: [
+          { status: { in: ['FINALIZED', 'PAID'] } },
+          { finalizedAt: { not: null } },
+          { payrollRun: { status: { in: ['FINALIZED', 'PAID'] } } },
+        ],
       },
     });
-    return count > 0;
+    return finalizedEntryCount > 0;
   }
 
   async saveRun(
@@ -569,8 +594,12 @@ export class PrismaPayrollRepository implements PayrollRepository {
     }
   }
 
-  async listEntriesForRun(_ctx: OrgContext, payrollRunId: string): Promise<readonly PayrollEntry[]> {
-    const db = this.uow.resolveExecutor();
+  async listEntriesForRun(
+    _ctx: OrgContext,
+    payrollRunId: string,
+    tx?: TransactionScope,
+  ): Promise<readonly PayrollEntry[]> {
+    const db = this.uow.resolveExecutor(tx);
     const rows = await db.payrollEntry.findMany({
       where: { payrollRunId },
       include: { lineItems: true },
@@ -581,11 +610,25 @@ export class PrismaPayrollRepository implements PayrollRepository {
   async listEntriesForRuns(
     _ctx: OrgContext,
     payrollRunIds: readonly string[],
+    tx?: TransactionScope,
   ): Promise<readonly PayrollEntry[]> {
     if (payrollRunIds.length === 0) return [];
-    const db = this.uow.resolveExecutor();
+    const db = this.uow.resolveExecutor(tx);
     const rows = await db.payrollEntry.findMany({
       where: { payrollRunId: { in: [...payrollRunIds] } },
+      include: { lineItems: true },
+    });
+    return rows.map(mapEntry);
+  }
+
+  async listEntriesForEmployee(
+    _ctx: OrgContext,
+    employeeId: string,
+    tx?: TransactionScope,
+  ): Promise<readonly PayrollEntry[]> {
+    const db = this.uow.resolveExecutor(tx);
+    const rows = await db.payrollEntry.findMany({
+      where: { employeeId },
       include: { lineItems: true },
     });
     return rows.map(mapEntry);
@@ -599,6 +642,25 @@ export class PrismaPayrollRepository implements PayrollRepository {
     const db = this.uow.resolveExecutor(tx);
     const row = await db.payrollEntry.findUnique({
       where: { id: entryId },
+      include: { lineItems: true },
+    });
+    return row ? mapEntry(row) : null;
+  }
+
+  async findEntryByRunAndEmployee(
+    _ctx: OrgContext,
+    payrollRunId: string,
+    employeeId: string,
+    tx?: TransactionScope,
+  ): Promise<PayrollEntry | null> {
+    const db = this.uow.resolveExecutor(tx);
+    const row = await db.payrollEntry.findUnique({
+      where: {
+        payrollRunId_employeeId: {
+          payrollRunId,
+          employeeId,
+        },
+      },
       include: { lineItems: true },
     });
     return row ? mapEntry(row) : null;
@@ -653,6 +715,9 @@ export class PrismaPayrollRepository implements PayrollRepository {
           netPayMinor: entry.netPayMinor,
           netPayDecimal: minorToDecimalString(entry.netPayMinor),
           warningsJson: toNullableJsonSafe(entry.warningsJson),
+          status: entry.status ?? 'CALCULATED',
+          finalizedAt: entry.finalizedAt ?? null,
+          finalizedByUserId: entry.finalizedByUserId ?? null,
           createdAt: entry.createdAt,
           updatedAt: entry.updatedAt,
         },
@@ -688,6 +753,9 @@ export class PrismaPayrollRepository implements PayrollRepository {
           netPayMinor: entry.netPayMinor,
           netPayDecimal: minorToDecimalString(entry.netPayMinor),
           warningsJson: toNullableJsonSafe(entry.warningsJson),
+          status: entry.status ?? 'CALCULATED',
+          finalizedAt: entry.finalizedAt ?? null,
+          finalizedByUserId: entry.finalizedByUserId ?? null,
           updatedAt: entry.updatedAt,
         },
       });
@@ -767,6 +835,9 @@ export class PrismaPayrollRepository implements PayrollRepository {
             netPayMinor: entry.netPayMinor,
             netPayDecimal: minorToDecimalString(entry.netPayMinor),
             warningsJson: toNullableJsonSafe(entry.warningsJson),
+            status: entry.status ?? 'CALCULATED',
+            finalizedAt: entry.finalizedAt ?? null,
+            finalizedByUserId: entry.finalizedByUserId ?? null,
             createdAt: entry.createdAt,
             updatedAt: entry.updatedAt,
           })),
@@ -911,6 +982,19 @@ export class PrismaPayrollRepository implements PayrollRepository {
     return rows.map(mapSalaryPayment);
   }
 
+  async listSalaryPaymentsByBatchId(
+    _ctx: OrgContext,
+    paymentBatchId: string,
+    tx?: TransactionScope,
+  ): Promise<readonly SalaryPayment[]> {
+    const db = this.uow.resolveExecutor(tx);
+    const rows = await db.salaryPayment.findMany({
+      where: { paymentBatchId },
+      orderBy: [{ createdAt: 'asc' }],
+    });
+    return rows.map(mapSalaryPayment);
+  }
+
   async findSalaryPaymentByIdempotencyKey(
     _ctx: OrgContext,
     idempotencyKey: string,
@@ -937,6 +1021,8 @@ export class PrismaPayrollRepository implements PayrollRepository {
       amountDecimal: minorToDecimalString(payment.amountMinor),
       paymentDate: toUtcDate(payment.paymentDate),
       paymentMethod: payment.paymentMethod,
+      allocationMode: payment.allocationMode ?? 'SINGLE',
+      paymentBatchId: payment.paymentBatchId ?? null,
       status: payment.status,
       referenceNumber: payment.referenceNumber,
       remarks: payment.remarks,

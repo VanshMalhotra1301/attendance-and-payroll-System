@@ -77,6 +77,9 @@ function deriveRouteDefaults(pathname: string, activeEmployeeTab: string): {
   if (pathname === '/admin/users') {
     return { activeNavId: 'users', defaultTitle: 'Users & Access' };
   }
+  if (pathname.startsWith('/admin/salary-ledger')) {
+    return { activeNavId: 'salary-ledger', defaultTitle: 'Salary Ledger' };
+  }
   if (pathname === '/admin/audit-logs') {
     return { activeNavId: 'audit', defaultTitle: 'Audit Logs' };
   }
@@ -95,6 +98,7 @@ function deriveRouteDefaults(pathname: string, activeEmployeeTab: string): {
 function navIdForHref(href: string): string | null {
   if (href === '/admin') return 'overview';
   if (href === '/admin/users') return 'users';
+  if (href.startsWith('/admin/salary-ledger')) return 'salary-ledger';
   if (href === '/admin/audit-logs') return 'audit';
   if (href.startsWith('/admin/reports')) return 'reports';
   if (href.startsWith('/admin/employees/')) return 'employees';
@@ -220,6 +224,11 @@ export function PortalShell({
     headerMeta.pathname === pathname ? (headerMeta.unreadNotifications ?? 0) : 0;
 
   const canManagement = isManagementRole(actor.role);
+  const canSalaryLedger = hasAnyPermission(actor, [
+    'payroll:read_all',
+    'payroll:payments:manage',
+    'reports:payroll:read',
+  ]);
   const canReports = hasAnyPermission(actor, ['reports:employee:read', 'reports:payroll:read']);
   const canAudit = hasPermission(actor, 'audit:read');
   const canUsers = hasAnyPermission(actor, ['users:manage', 'users:employees:manage']);
@@ -266,6 +275,9 @@ export function PortalShell({
       ...(pathname.startsWith('/admin/employees/')
         ? [{ id: 'employees', label: 'Employee Profile', href: pathname, icon: 'users' as const }]
         : []),
+      ...(canSalaryLedger
+        ? [{ id: 'salary-ledger', label: 'Salary Ledger', href: '/admin/salary-ledger', icon: 'payroll' as const }]
+        : []),
       ...(canReports
         ? [{ id: 'reports', label: 'Reports', href: '/admin/reports', icon: 'reports' as const }]
         : []),
@@ -285,7 +297,7 @@ export function PortalShell({
         ? [{ id: 'account', label: 'Profile & Security', href: '/account', icon: 'settings' as const }]
         : []),
     ];
-  }, [actor.employeeId, canAudit, canManagement, canReports, canUsers, isEmployeeRoute, pathname, unreadCount]);
+  }, [actor.employeeId, canAudit, canManagement, canReports, canSalaryLedger, canUsers, isEmployeeRoute, pathname, unreadCount]);
 
   const { activeNavId, defaultTitle } = deriveRouteDefaults(pathname, activeEmployeeTab);
   const pendingNavId = pendingHref ? navIdForHref(pendingHref) : null;

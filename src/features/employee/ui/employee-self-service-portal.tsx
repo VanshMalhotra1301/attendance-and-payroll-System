@@ -23,6 +23,7 @@ import type {
   AttendanceRegularizationDto,
   EmployeeAdvanceDto,
   EmployeeDto,
+  EmployeeSalaryLedgerDto,
   HolidayDto,
   LeaveBalanceDto,
   LeaveRequestDto,
@@ -112,6 +113,7 @@ export interface EmployeeSelfServicePortalProps {
   salaryPayments: readonly SalaryPaymentDto[];
   bonuses: readonly EmployeeBonusItemDto[];
   initialAdvances: readonly EmployeeAdvanceDto[];
+  salaryLedger?: EmployeeSalaryLedgerDto | null;
   initialNotifications: NotificationFeedDto;
 }
 
@@ -996,6 +998,7 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
               payslips={props.payslips}
               payments={props.salaryPayments}
               initialAdvances={props.initialAdvances}
+              salaryLedger={props.salaryLedger}
             />
           )}
         </TabsContent>

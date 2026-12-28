@@ -11,12 +11,19 @@ import type { Employee } from '@modules/employee/domain/employee';
 import type { EmployeeRepository } from '@modules/employee/repository/employee.repository';
 import { computeAvailableHalfDays } from '@modules/leave/domain/leave';
 import type { LeaveRepository } from '@modules/leave/repository/leave.repository';
-import { derivePaymentSettlementStatus } from '@modules/payroll/domain/payroll';
+import {
+  compareYearMonth,
+  derivePaymentSettlementStatus,
+  formatYearMonth,
+  isPayrollEntryFinalized,
+  type PayrollRun,
+} from '@modules/payroll/domain/payroll';
 import { FIXED_DIVISOR_DAYS, roundScaledBigInt } from '@modules/payroll/domain/payroll-calculator';
 import type { PayrollRepository } from '@modules/payroll/repository/payroll.repository';
 import type {
   AdminAnalyticsDto,
   AnalyticsQuery,
+  EmployeeOutstandingSummaryRowDto,
   EmployeePayableSummaryRowDto,
   ExportFormat,
   ReportChartPointDto,
@@ -63,6 +70,7 @@ function majorNumber(minor: bigint | number): number {
 const PAYROLL_REPORT_TYPES: ReadonlySet<ReportType> = new Set([
   'MONTHLY_PAYROLL',
   'SALARY_PAYMENTS',
+  'SALARY_LEDGER',
   'ADVANCES',
   'SALARY_HISTORY',
 ]);
@@ -218,10 +226,15 @@ export class ReportingService {
 
     const paidByRun = new Map<string, bigint>();
     const paidByEntry = new Map<string, bigint>();
+    const latestPayDateByEmp = new Map<string, string>();
     for (const p of payments) {
       if (p.status === 'PAID') {
         paidByRun.set(p.payrollRunId, (paidByRun.get(p.payrollRunId) ?? 0n) + p.amountMinor);
         paidByEntry.set(p.payrollEntryId, (paidByEntry.get(p.payrollEntryId) ?? 0n) + p.amountMinor);
+        const prev = latestPayDateByEmp.get(p.employeeId);
+        if (!prev || p.paymentDate > prev) {
+          latestPayDateByEmp.set(p.employeeId, p.paymentDate);
+        }
       }
     }
 
@@ -229,35 +242,116 @@ export class ReportingService {
       ? Number(paidByRun.get(currentMonthRun.id) ?? 0n)
       : 0;
 
-    let pendingSalaryPaymentsMinor = 0n;
-    let pendingSalaryPaymentsCount = 0;
-
-    const runsWithPending = activeRuns.filter((run) => {
-      if (run.status !== 'FINALIZED' && run.status !== 'PAID') return false;
-      const paid = paidByRun.get(run.id) ?? 0n;
-      if (run.totalNetMinor <= paid) return false;
-      pendingSalaryPaymentsMinor += run.totalNetMinor - paid;
-      return true;
-    });
-
-    const entryRunIds = new Set<string>(runsWithPending.map((r) => r.id));
-    if (canViewPayrollMetrics && currentMonthRun) {
-      entryRunIds.add(currentMonthRun.id);
-    }
-
+    const activeRunById = new Map<string, PayrollRun>(activeRuns.map((r) => [r.id, r]));
     const loadedEntries =
-      entryRunIds.size > 0
-        ? await this.payrollRepo.listEntriesForRuns(ctx, Array.from(entryRunIds))
+      canViewPayrollMetrics && activeRuns.length > 0
+        ? await this.payrollRepo.listEntriesForRuns(
+            ctx,
+            activeRuns.map((r) => r.id),
+          )
         : [];
 
-    const pendingRunIdSet = new Set(runsWithPending.map((r) => r.id));
+    let pendingSalaryPaymentsMinor = 0n;
+    let pendingSalaryPaymentsCount = 0;
+    let accumulatedPayableSalaryMinor = 0n;
+    let accumulatedPaidSalaryMinor = 0n;
+    let accumulatedOutstandingSalaryMinor = 0n;
+
+    const outByEmp = new Map<
+      string,
+      {
+        finalizedMonthsCount: number;
+        unpaidMonthsCount: number;
+        totalPayable: bigint;
+        totalPaid: bigint;
+        totalOutstanding: bigint;
+        oldestUnpaid: { year: number; month: number; period: string } | null;
+        isOverdue: boolean;
+      }
+    >();
+
     for (const e of loadedEntries) {
-      if (!pendingRunIdSet.has(e.payrollRunId)) continue;
+      const parentRun = activeRunById.get(e.payrollRunId);
+      if (!parentRun || !isPayrollEntryFinalized(e, parentRun)) continue;
       const entryPaid = paidByEntry.get(e.id) ?? 0n;
-      if (e.netPayMinor > entryPaid) {
+      const entryRemaining = e.netPayMinor > entryPaid ? e.netPayMinor - entryPaid : 0n;
+
+      accumulatedPayableSalaryMinor += e.netPayMinor;
+      accumulatedPaidSalaryMinor += entryPaid;
+      accumulatedOutstandingSalaryMinor += entryRemaining;
+
+      if (entryRemaining > 0n) {
+        pendingSalaryPaymentsMinor += entryRemaining;
         pendingSalaryPaymentsCount++;
       }
+
+      let agg = outByEmp.get(e.employeeId);
+      if (!agg) {
+        agg = {
+          finalizedMonthsCount: 0,
+          unpaidMonthsCount: 0,
+          totalPayable: 0n,
+          totalPaid: 0n,
+          totalOutstanding: 0n,
+          oldestUnpaid: null,
+          isOverdue: false,
+        };
+        outByEmp.set(e.employeeId, agg);
+      }
+      agg.finalizedMonthsCount++;
+      agg.totalPayable += e.netPayMinor;
+      agg.totalPaid += entryPaid;
+      agg.totalOutstanding += entryRemaining;
+      if (entryRemaining > 0n) {
+        agg.unpaidMonthsCount++;
+        const period = formatYearMonth(parentRun.year, parentRun.month);
+        if (
+          !agg.oldestUnpaid ||
+          compareYearMonth(parentRun.year, parentRun.month, agg.oldestUnpaid.year, agg.oldestUnpaid.month) < 0
+        ) {
+          agg.oldestUnpaid = { year: parentRun.year, month: parentRun.month, period };
+        }
+        if (compareYearMonth(parentRun.year, parentRun.month, year, month) < 0) {
+          agg.isOverdue = true;
+        }
+      }
     }
+
+    const employeeOutstandingSummary: EmployeeOutstandingSummaryRowDto[] = canViewPayrollMetrics
+      ? Array.from(outByEmp.entries())
+          .map(([empId, agg]) => {
+            const emp = empMap.get(empId);
+            const isOverdue = agg.isOverdue || (agg.unpaidMonthsCount >= 2 && agg.totalOutstanding > 0n);
+            const overallStatus: EmployeeOutstandingSummaryRowDto['overallStatus'] =
+              agg.finalizedMonthsCount === 0
+                ? 'NO_FINALIZED_PAYROLL'
+                : agg.totalOutstanding <= 0n
+                  ? 'PAID'
+                  : agg.totalPaid > 0n
+                    ? 'PARTIAL'
+                    : 'PENDING';
+            return {
+              employeeId: empId,
+              employeeCode: emp?.employeeCode ?? empId.slice(0, 8),
+              fullName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Employee',
+              finalizedMonthsCount: agg.finalizedMonthsCount,
+              unpaidMonthsCount: agg.unpaidMonthsCount,
+              totalPayableMinor: Number(agg.totalPayable),
+              totalPaidMinor: Number(agg.totalPaid),
+              totalOutstandingMinor: Number(agg.totalOutstanding),
+              latestPaymentDate: latestPayDateByEmp.get(empId) ?? null,
+              oldestUnpaidPeriod: agg.oldestUnpaid?.period ?? null,
+              isOverdue,
+              overallStatus,
+            };
+          })
+          .sort(
+            (a, b) =>
+              b.totalOutstandingMinor - a.totalOutstandingMinor ||
+              a.employeeCode.localeCompare(b.employeeCode),
+          )
+      : [];
+    const overdueSalaryEmployeesCount = employeeOutstandingSummary.filter((r) => r.isOverdue).length;
 
     let employeePayableSummary: EmployeePayableSummaryRowDto[] = [];
     if (canViewPayrollMetrics) {
@@ -346,6 +440,16 @@ export class ReportingService {
         monthlyPayrollStatus: canViewPayrollMetrics ? monthlyPayrollStatus : 'RESTRICTED',
         pendingSalaryPaymentsMinor: canViewPayrollMetrics ? Number(pendingSalaryPaymentsMinor) : null,
         pendingSalaryPaymentsCount: canViewPayrollMetrics ? pendingSalaryPaymentsCount : null,
+        accumulatedPayableSalaryMinor: canViewPayrollMetrics
+          ? Number(accumulatedPayableSalaryMinor)
+          : null,
+        accumulatedPaidSalaryMinor: canViewPayrollMetrics
+          ? Number(accumulatedPaidSalaryMinor)
+          : null,
+        accumulatedOutstandingSalaryMinor: canViewPayrollMetrics
+          ? Number(accumulatedOutstandingSalaryMinor)
+          : null,
+        overdueSalaryEmployeesCount: canViewPayrollMetrics ? overdueSalaryEmployeesCount : null,
         activeAdvancesOutstandingMinor: canViewPayrollMetrics
           ? Number(activeAdvancesOutstandingMinor)
           : null,
@@ -357,6 +461,7 @@ export class ReportingService {
       payrollTrends: canViewPayrollMetrics ? buildPayrollTrends(runsPage.items, payments) : [],
       employeeAttendanceSummary,
       employeePayableSummary,
+      employeeOutstandingSummary,
       departmentHeadcounts: Array.from(deptCounts.entries())
         .map(([department, count]) => ({ department, count }))
         .sort((a, b) => b.count - a.count),
@@ -1183,6 +1288,150 @@ export class ReportingService {
             label,
             primary: Math.round(primary * 100) / 100,
           })),
+        };
+      }
+
+      case 'SALARY_LEDGER': {
+        const [runsPage, payments] = await Promise.all([
+          this.payrollRepo.listRuns(ctx, { page: 1, pageSize: 300 }),
+          this.payrollRepo.listSalaryPayments(ctx, { employeeId }),
+        ]);
+
+        const matchingRuns = runsPage.items
+          .filter((r) => r.status !== 'VOIDED')
+          .filter((r) => {
+            if (args.year && r.year !== args.year) return false;
+            if (args.month && r.month !== args.month) return false;
+            if (fromDate && r.periodEnd < fromDate) return false;
+            if (toDate && r.periodStart > toDate) return false;
+            return true;
+          });
+
+        const runsMap = new Map(matchingRuns.map((r) => [r.id, r]));
+        const entries =
+          matchingRuns.length > 0
+            ? await this.payrollRepo.listEntriesForRuns(
+                ctx,
+                matchingRuns.map((r) => r.id),
+              )
+            : [];
+
+        const paidByEntry = new Map<string, bigint>();
+        const latestPaymentDateByEntry = new Map<string, string>();
+        for (const p of payments) {
+          if (p.status === 'PAID') {
+            paidByEntry.set(p.payrollEntryId, (paidByEntry.get(p.payrollEntryId) ?? 0n) + p.amountMinor);
+            const prev = latestPaymentDateByEntry.get(p.payrollEntryId);
+            if (!prev || p.paymentDate > prev) {
+              latestPaymentDateByEntry.set(p.payrollEntryId, p.paymentDate);
+            }
+          }
+        }
+
+        const filteredEntries = entries
+          .filter((e) => {
+            const run = runsMap.get(e.payrollRunId);
+            if (!run || !isPayrollEntryFinalized(e, run)) return false;
+            if (employeeId && e.employeeId !== employeeId) return false;
+            const emp = empMap.get(e.employeeId);
+            const period = formatYearMonth(run.year, run.month);
+            const paid = paidByEntry.get(e.id) ?? 0n;
+            const status = derivePaymentSettlementStatus(e.netPayMinor, paid, true);
+            return matchesSearch(emp, [period, status]);
+          })
+          .sort((a, b) => {
+            const ra = runsMap.get(a.payrollRunId)!;
+            const rb = runsMap.get(b.payrollRunId)!;
+            const ea = empMap.get(a.employeeId)?.employeeCode ?? '';
+            const eb = empMap.get(b.employeeId)?.employeeCode ?? '';
+            return (
+              ea.localeCompare(eb) ||
+              compareYearMonth(ra.year, ra.month, rb.year, rb.month)
+            );
+          });
+
+        let sumPayable = 0n;
+        let sumPaid = 0n;
+        let sumOutstanding = 0n;
+        const chartByEmp = new Map<string, { paid: number; remaining: number }>();
+
+        const allRows: ReportRowDto[] = filteredEntries.map((e) => {
+          const run = runsMap.get(e.payrollRunId)!;
+          const emp = empMap.get(e.employeeId);
+          const period = formatYearMonth(run.year, run.month);
+          const paid = paidByEntry.get(e.id) ?? 0n;
+          const remaining = e.netPayMinor > paid ? e.netPayMinor - paid : 0n;
+          const paymentStatus = derivePaymentSettlementStatus(e.netPayMinor, paid, true);
+
+          sumPayable += e.netPayMinor;
+          sumPaid += paid;
+          sumOutstanding += remaining;
+
+          const code = emp?.employeeCode ?? e.employeeId.slice(0, 8);
+          const chartAgg = chartByEmp.get(code) ?? { paid: 0, remaining: 0 };
+          chartAgg.paid += majorNumber(paid);
+          chartAgg.remaining += majorNumber(remaining);
+          chartByEmp.set(code, chartAgg);
+
+          return {
+            id: e.id,
+            cells: {
+              employeeCode: code,
+              employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Employee',
+              period,
+              monthlySalaryMajor: majorNumber(e.monthlySalaryMinor),
+              dailySalaryMajor: majorNumber(e.dailySalaryMinor),
+              payableDays: e.payableDaysHalf / 2,
+              attendanceSalaryMajor: majorNumber(e.attendanceSalaryMinor),
+              bonusMajor: majorNumber(e.bonusMinor),
+              advanceDeductedMajor: majorNumber(e.advanceDeductedMinor),
+              otherDeductionsMajor: majorNumber(e.otherDeductionsMinor),
+              netPayMajor: majorNumber(e.netPayMinor),
+              paidMajor: majorNumber(paid),
+              remainingMajor: majorNumber(remaining),
+              paymentStatus,
+              latestPaymentDate: latestPaymentDateByEntry.get(e.id) ?? '—',
+            },
+          };
+        });
+
+        return {
+          title: 'Consolidated Month-Wise Salary Ledger Report',
+          description:
+            'Employee-by-month finalized salary payable, disbursed payments, remaining balances, and settlement statuses.',
+          columns: [
+            { key: 'employeeCode', label: 'Emp ID' },
+            { key: 'employeeName', label: 'Employee' },
+            { key: 'period', label: 'Month' },
+            { key: 'monthlySalaryMajor', label: `Monthly (${currency})`, align: 'right' },
+            { key: 'payableDays', label: 'Pay Days', align: 'right' },
+            { key: 'attendanceSalaryMajor', label: 'Att. Salary', align: 'right' },
+            { key: 'bonusMajor', label: 'Bonus', align: 'right' },
+            { key: 'advanceDeductedMajor', label: 'Advance Ded.', align: 'right' },
+            { key: 'otherDeductionsMajor', label: 'Other Ded.', align: 'right' },
+            { key: 'netPayMajor', label: 'Net Salary', align: 'right' },
+            { key: 'paidMajor', label: 'Paid', align: 'right' },
+            { key: 'remainingMajor', label: 'Remaining', align: 'right' },
+            { key: 'paymentStatus', label: 'Status' },
+            { key: 'latestPaymentDate', label: 'Last Payment' },
+          ],
+          allRows,
+          summary: [
+            { label: 'Month Records', value: String(allRows.length) },
+            { label: 'Total Salary Payable', value: formatMoney(sumPayable, currency) },
+            { label: 'Total Amount Paid', value: formatMoney(sumPaid, currency) },
+            { label: 'Total Outstanding', value: formatMoney(sumOutstanding, currency) },
+          ],
+          chartTitle: 'Outstanding vs Paid Salary by Employee',
+          chartPrimaryLabel: `Remaining (${currency})`,
+          chartSecondaryLabel: `Paid (${currency})`,
+          chartSeries: Array.from(chartByEmp.entries())
+            .slice(0, 12)
+            .map(([label, v]) => ({
+              label,
+              primary: Math.round(v.remaining * 100) / 100,
+              secondary: Math.round(v.paid * 100) / 100,
+            })),
         };
       }
 

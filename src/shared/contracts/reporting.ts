@@ -7,6 +7,7 @@ export const ReportTypeSchema = z.enum([
   'EMPLOYEE_DIRECTORY',
   'MONTHLY_PAYROLL',
   'SALARY_PAYMENTS',
+  'SALARY_LEDGER',
   'ADVANCES',
   'LEAVE_SUMMARY',
   'SALARY_HISTORY',
@@ -88,6 +89,21 @@ export interface EmployeePayableSummaryRowDto {
   paymentStatus: string;
 }
 
+export interface EmployeeOutstandingSummaryRowDto {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  finalizedMonthsCount: number;
+  unpaidMonthsCount: number;
+  totalPayableMinor: number;
+  totalPaidMinor: number;
+  totalOutstandingMinor: number;
+  latestPaymentDate: string | null;
+  oldestUnpaidPeriod: string | null;
+  isOverdue: boolean;
+  overallStatus: 'PENDING' | 'PARTIAL' | 'PAID' | 'NO_FINALIZED_PAYROLL';
+}
+
 export interface AdminAnalyticsDto {
   organisationName: string;
   currency: string;
@@ -113,6 +129,10 @@ export interface AdminAnalyticsDto {
     monthlyPayrollStatus: string;
     pendingSalaryPaymentsMinor: number | null;
     pendingSalaryPaymentsCount: number | null;
+    accumulatedPayableSalaryMinor: number | null;
+    accumulatedPaidSalaryMinor: number | null;
+    accumulatedOutstandingSalaryMinor: number | null;
+    overdueSalaryEmployeesCount: number | null;
     activeAdvancesOutstandingMinor: number | null;
     pendingApprovalsCount: number;
   };
@@ -120,6 +140,7 @@ export interface AdminAnalyticsDto {
   payrollTrends: PayrollTrendPointDto[];
   employeeAttendanceSummary: EmployeeAttendanceOverviewRowDto[];
   employeePayableSummary: EmployeePayableSummaryRowDto[];
+  employeeOutstandingSummary: EmployeeOutstandingSummaryRowDto[];
   departmentHeadcounts: Array<{ department: string; count: number }>;
   recentActivity: Array<{
     id: string;

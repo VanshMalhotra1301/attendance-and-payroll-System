@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import {
   Banknote,
   Calculator,
@@ -684,6 +685,9 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
             <Button type="submit" size="sm" disabled={generatingRun} className="h-8 gap-1.5">
               <Calculator className="h-3.5 w-3.5" />
               {generatingRun ? 'Calculating...' : 'Generate & Preview Payroll'}
+            </Button>
+            <Button size="sm" variant="outline" asChild className="h-8">
+              <Link href="/admin/salary-ledger">Consolidated Salary Ledger</Link>
             </Button>
           </form>
         </CardHeader>

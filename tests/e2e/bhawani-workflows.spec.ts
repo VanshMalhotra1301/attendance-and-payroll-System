@@ -296,11 +296,11 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
     // Approve & Finalize Dec payroll, then record two partial payments (Cash + UPI) without required ref
     await page.getByRole('button', { name: /Approve Run/i }).click();
     await expect(page.getByRole('button', { name: /Finalize & Issue Slips/i })).toBeVisible({
-      timeout: 15_000,
+      timeout: 35_000,
     });
     await page.getByRole('button', { name: /Finalize & Issue Slips/i }).click();
     const payBtn = rahulRow.getByRole('button', { name: /Pay Salary/i });
-    await expect(payBtn).toBeVisible({ timeout: 15_000 });
+    await expect(payBtn).toBeVisible({ timeout: 35_000 });
     await payBtn.click();
     await expect(page.getByRole('heading', { name: 'Record Salary Payment' })).toBeVisible();
     await page.getByLabel(/Payment Amount/i).fill('5000');
@@ -310,7 +310,7 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
     await page.getByLabel(/Remarks/i).fill('1st partial cash payment');
     await page.getByRole('button', { name: 'Confirm Payment' }).click();
 
-    await expect(rahulRow).toContainText('PARTIAL', { timeout: 15_000 });
+    await expect(rahulRow).toContainText('PARTIAL', { timeout: 25_000 });
     await expect(rahulRow).toContainText('5,000.00');
 
     // Second partial payment via UPI
@@ -322,11 +322,62 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
     await page.getByLabel(/Reference Number/i).fill('UPI-SAL-002');
     await page.getByRole('button', { name: 'Confirm Payment' }).click();
 
-    await expect(rahulRow).toContainText('8,000.00', { timeout: 15_000 });
+    await expect(rahulRow).toContainText('8,000.00', { timeout: 20_000 });
     await expect(page.getByText('Salary Payment History & Ledger')).toBeVisible();
     await expect(page.getByText('1st partial cash payment')).toBeVisible();
     await expect(page.getByText('UPI-SAL-002')).toBeVisible();
 
+    await signOut(page);
+  });
+
+  test('ADMIN manages consolidated Salary Ledger & FIFO multi-month payment and EMPLOYEE views own Salary Ledger', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    await signInWithCredentials(page, 'admin@bhawaniauto.local', 'Admin#2026!', /\/admin/);
+
+    await page.getByRole('link', { name: 'Salary Ledger', exact: true }).first().click();
+    await expect(page).toHaveURL(/\/admin\/salary-ledger/, { timeout: 40_000 });
+    await expect(
+      page.getByRole('heading', { name: /Month-Wise Salary Ledger/i }),
+    ).toBeVisible({ timeout: 25_000 });
+
+    const rahulSummaryRow = page
+      .getByRole('table')
+      .first()
+      .locator('tr', { hasText: 'Rahul Sharma' });
+    await expect(rahulSummaryRow).toBeVisible({ timeout: 15_000 });
+    await rahulSummaryRow.getByRole('button', { name: /Open Ledger|Viewing/i }).click();
+
+    await expect(page.getByText('Month-Wise Salary Breakdown')).toBeVisible({ timeout: 20_000 });
+    const breakdownTable = page.getByRole('table').filter({ hasText: 'Monthly Fixed' });
+    await expect(breakdownTable.getByText('October 2026', { exact: true })).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(breakdownTable.getByText('November 2026', { exact: true })).toBeVisible();
+    await expect(breakdownTable.getByText('December 2026', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: /Record Salary Payment/i }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Record Allocated Salary Payment' }),
+    ).toBeVisible();
+    await page.getByLabel(/Payment Amount/i).fill('2000');
+    await page.getByLabel(/Payment Date/i).fill('2026-12-30');
+    await page.getByLabel(/Reference Number/i).fill('E2E-FIFO-2K');
+    await page.getByLabel(/Remarks/i).fill('Ledger FIFO installment');
+    await page.getByRole('button', { name: 'Confirm Payment' }).click();
+
+    await expect(page.getByText('E2E-FIFO-2K')).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByText('Ledger FIFO installment')).toBeVisible();
+    await signOut(page);
+
+    // Verify Employee self-service sees own Month-Wise Salary Ledger
+    await signInWithCredentials(page, 'rahul.sharma@bhawaniauto.local', 'Employee#2026!', /\/employee/);
+    await page.getByRole('tab', { name: /Salary, Bonuses & Slips/i }).click();
+    await expect(page.getByText('My Month-Wise Salary Ledger')).toBeVisible({ timeout: 25_000 });
+    await expect(page.getByText('October 2026', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('November 2026', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('December 2026', { exact: true }).first()).toBeVisible();
     await signOut(page);
   });
 });

@@ -42,6 +42,7 @@ const REPORT_SLUG_TO_TYPE: Record<string, ReportType> = {
   'employee-directory': 'EMPLOYEE_DIRECTORY',
   'monthly-payroll': 'MONTHLY_PAYROLL',
   'salary-payments': 'SALARY_PAYMENTS',
+  'salary-ledger': 'SALARY_LEDGER',
   advances: 'ADVANCES',
   'leave-summary': 'LEAVE_SUMMARY',
   'salary-history': 'SALARY_HISTORY',
@@ -216,7 +217,7 @@ export async function getAdminReportsPageData(reportTypeParam?: string) {
 
   const resolvedType: ReportType =
     REPORT_SLUG_TO_TYPE[normalizedSlug] ??
-    (['DAILY_MONTHLY_ATTENDANCE', 'EMPLOYEE_ATTENDANCE', 'EMPLOYEE_DIRECTORY', 'MONTHLY_PAYROLL', 'SALARY_PAYMENTS', 'ADVANCES', 'LEAVE_SUMMARY', 'SALARY_HISTORY'].includes(
+    (['DAILY_MONTHLY_ATTENDANCE', 'EMPLOYEE_ATTENDANCE', 'EMPLOYEE_DIRECTORY', 'MONTHLY_PAYROLL', 'SALARY_PAYMENTS', 'SALARY_LEDGER', 'ADVANCES', 'LEAVE_SUMMARY', 'SALARY_HISTORY'].includes(
       normalizedSlug.toUpperCase(),
     )
       ? (normalizedSlug.toUpperCase() as ReportType)
@@ -243,6 +244,55 @@ export async function getAdminReportsPageData(reportTypeParam?: string) {
     canReadEmployeeReports,
     canReadPayrollReports,
     canExport: hasPermission(ctx, 'reports:export'),
+  };
+}
+
+export async function getAdminSalaryLedgerPageData() {
+  const session = await resolvePortalSessionOrDeferToGate();
+  if (!session) return null;
+  if (session.actor.mustChangePassword) redirect('/account?forcePasswordChange=1');
+  if (!isManagementRole(session.ctx.role)) {
+    redirect('/employee');
+  }
+
+  const ctx = session.ctx;
+  if (!hasAnyPermission(ctx, ['payroll:read_all', 'payroll:payments:manage', 'reports:payroll:read'])) {
+    redirect('/admin?error=forbidden');
+  }
+
+  const container = getContainer();
+  const [settings, overview, userDirectory] = await Promise.all([
+    container.services.company.getSettings(ctx),
+    container.services.payroll.getSalaryLedgerOverview(ctx),
+    container.repositories.identity.listUserDirectory(),
+  ]);
+
+  const userNamesById: Record<string, string> = {};
+  for (const u of userDirectory) {
+    userNamesById[u.id] = u.fullName;
+  }
+
+  const defaultEmpId =
+    overview.employees.find((e) => e.totalOutstandingMinor > 0)?.employeeId ??
+    overview.employees.find((e) => e.unprocessedMonthsCount > 0)?.employeeId ??
+    overview.employees[0]?.employeeId ??
+    null;
+
+  const initialEmployeeLedger = defaultEmpId
+    ? await container.services.payroll.getEmployeeSalaryLedger(ctx, defaultEmpId)
+    : null;
+
+  return {
+    actor: session.actor,
+    settings,
+    overview,
+    initialEmployeeLedger,
+    userNamesById,
+    canManagePayroll: hasPermission(ctx, 'payroll:manage'),
+    canManagePayments: hasPermission(ctx, 'payroll:payments:manage'),
+    canExportReports: hasPermission(ctx, 'reports:export'),
+    loadEmployeeLedger: (employeeId: string) =>
+      container.services.payroll.getEmployeeSalaryLedger(ctx, employeeId),
   };
 }
 
@@ -444,6 +494,7 @@ export async function getEmployeeDashboardData() {
       payslips: [],
       salaryPayments: [],
       advances: [],
+      salaryLedger: null,
       bonusItems: [],
       notifications,
     };
@@ -462,6 +513,7 @@ export async function getEmployeeDashboardData() {
     payslipsPage,
     salaryPayments,
     advancesPage,
+    salaryLedger,
     notifications,
   ] = await Promise.all([
     container.services.employee.getSelfProfile(ctx),
@@ -484,6 +536,7 @@ export async function getEmployeeDashboardData() {
     container.services.payroll.listPayslips(ctx, { page: 1, pageSize: 24 }, ctx.employeeId),
     container.services.payroll.listSalaryPayments(ctx, { employeeId: ctx.employeeId }),
     container.services.payroll.listAdvances(ctx, { page: 1, pageSize: 20 }, ctx.employeeId),
+    container.services.payroll.getEmployeeSalaryLedger(ctx, ctx.employeeId),
     container.services.notification.listMyNotifications(ctx, {}),
   ]);
 
@@ -532,6 +585,7 @@ export async function getEmployeeDashboardData() {
     payslips: payslipsPage.items,
     salaryPayments,
     advances: formattedAdvances,
+    salaryLedger,
     bonusItems,
     notifications,
   };

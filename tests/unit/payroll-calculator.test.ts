@@ -3,7 +3,9 @@ import { asLocalDate } from '@shared/kernel';
 import type { AttendanceRecord } from '@modules/attendance/domain/attendance';
 import type { Employee, EmployeeSalaryPackage } from '@modules/employee/domain/employee';
 import {
+  allocatePaymentOldestFirst,
   derivePaymentSettlementStatus,
+  isPayrollEntryFinalized,
   type EmployeeAdvance,
   type PayrollPolicy,
   type SalaryComponent,
@@ -559,5 +561,55 @@ describe('Fixed 30-Day Salary & Day-Wise Payroll Calculator Unit Tests', () => {
     expect(pdfText).toContain('Rahul Sharma');
     expect(pdfText).toContain('NET PAYABLE');
     expect(pdfText.trim().endsWith('%%EOF')).toBe(true);
+  });
+
+  it('allocates accumulated pending salary payments oldest unpaid month first (FIFO) without overpaying', () => {
+    const candidates = [
+      {
+        payrollEntryId: 'ent-dec',
+        payrollRunId: 'run-dec',
+        year: 2026,
+        month: 12,
+        remainingAmountMinor: 1500000n,
+      },
+      {
+        payrollEntryId: 'ent-oct',
+        payrollRunId: 'run-oct',
+        year: 2026,
+        month: 10,
+        remainingAmountMinor: 1500000n,
+      },
+      {
+        payrollEntryId: 'ent-nov',
+        payrollRunId: 'run-nov',
+        year: 2026,
+        month: 11,
+        remainingAmountMinor: 1400000n,
+      },
+    ];
+
+    // Total pending ₹44,000 -> pay ₹20,000 FIFO -> Oct ₹15,000 settled, Nov ₹5,000 partial (₹9,000 left)
+    const allocs = allocatePaymentOldestFirst(candidates, 2000000n);
+    expect(allocs).toHaveLength(2);
+    expect(allocs[0]).toMatchObject({
+      payrollEntryId: 'ent-oct',
+      year: 2026,
+      month: 10,
+      amountMinor: 1500000n,
+      remainingBeforeMinor: 1500000n,
+      remainingAfterMinor: 0n,
+    });
+    expect(allocs[1]).toMatchObject({
+      payrollEntryId: 'ent-nov',
+      year: 2026,
+      month: 11,
+      amountMinor: 500000n,
+      remainingBeforeMinor: 1400000n,
+      remainingAfterMinor: 900000n,
+    });
+
+    expect(isPayrollEntryFinalized({ status: 'CALCULATED', finalizedAt: null })).toBe(false);
+    expect(isPayrollEntryFinalized({ status: 'FINALIZED', finalizedAt: new Date() })).toBe(true);
+    expect(isPayrollEntryFinalized({ status: 'PAID', finalizedAt: new Date() })).toBe(true);
   });
 });
