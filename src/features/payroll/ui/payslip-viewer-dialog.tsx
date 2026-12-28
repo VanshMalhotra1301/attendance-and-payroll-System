@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from '@components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@components/ui/table';
+import { downloadAuthenticatedFile } from '@/lib/tab-session';
 
 export function formatMoneyMinorClient(minor: number, currency: string): string {
   try {
@@ -220,11 +221,17 @@ export function PayslipViewerDialog({ payslip, onClose }: PayslipViewerDialogPro
           <Button type="button" variant="outline" onClick={onClose}>
             Close
           </Button>
-          <Button asChild className="gap-1.5">
-            <a href={`/api/v1/payroll/payslips/${payslip.id}/pdf`} download>
-              <FileDown className="h-3.5 w-3.5" />
-              Download PDF
-            </a>
+          <Button
+            className="gap-1.5"
+            onClick={() =>
+              void downloadAuthenticatedFile(
+                `/api/v1/payroll/payslips/${payslip.id}/pdf`,
+                `${payslip.payslipNumber}.pdf`,
+              )
+            }
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            Download PDF
           </Button>
         </DialogFooter>
       </DialogContent>

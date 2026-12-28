@@ -116,7 +116,9 @@ export class CompanySettingsService {
         input.lockoutDurationMinutes ?? existing.lockoutDurationMinutes,
       sessionMaxAgeMinutes:
         input.sessionMaxAgeMinutes ?? existing.sessionMaxAgeMinutes,
-      rememberMeDays: input.rememberMeDays ?? existing.rememberMeDays,
+      sessionIdleTimeoutMinutes:
+        input.sessionIdleTimeoutMinutes ?? existing.sessionIdleTimeoutMinutes,
+      rememberMeDays: 0,
       minPasswordLength: input.minPasswordLength ?? existing.minPasswordLength,
       enforcePasswordReuseCount:
         input.enforcePasswordReuseCount ?? existing.enforcePasswordReuseCount,
@@ -129,7 +131,7 @@ export class CompanySettingsService {
       input.maxFailedLoginAttempts !== undefined ||
       input.lockoutDurationMinutes !== undefined ||
       input.sessionMaxAgeMinutes !== undefined ||
-      input.rememberMeDays !== undefined ||
+      input.sessionIdleTimeoutMinutes !== undefined ||
       input.minPasswordLength !== undefined ||
       input.enforcePasswordReuseCount !== undefined ||
       input.requireMfaForOwner !== undefined;
@@ -462,6 +464,7 @@ export class CompanySettingsService {
       maxFailedLoginAttempts: settings.maxFailedLoginAttempts,
       lockoutDurationMinutes: settings.lockoutDurationMinutes,
       sessionMaxAgeMinutes: settings.sessionMaxAgeMinutes,
+      sessionIdleTimeoutMinutes: settings.sessionIdleTimeoutMinutes,
       rememberMeDays: settings.rememberMeDays,
       minPasswordLength: settings.minPasswordLength,
       enforcePasswordReuseCount: settings.enforcePasswordReuseCount,

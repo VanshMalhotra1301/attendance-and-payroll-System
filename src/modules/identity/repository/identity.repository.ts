@@ -46,7 +46,9 @@ export interface IdentityRepository {
     sessionId: string,
     lastSeenAt: Date,
     ipAddress: string | null,
+    expiresAt?: Date,
   ): Promise<void>;
+  setSessionClosingGrace(sessionId: string, graceExpiresAt: Date): Promise<void>;
   revokeSessionById(sessionId: string, revokedAt: Date, tx?: TransactionScope): Promise<void>;
   revokeUserSessions(userId: string, revokedAt: Date, tx?: TransactionScope): Promise<void>;
   revokeOtherUserSessions(

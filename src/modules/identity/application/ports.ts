@@ -14,6 +14,7 @@ export interface TokenUtilsPort {
     sub: string;
     role: OrgRole;
     ver: number;
+    tid: string;
     iat: number;
     exp: number;
   }): Promise<string>;
@@ -22,6 +23,7 @@ export interface TokenUtilsPort {
     sub: string;
     role: OrgRole;
     ver: number;
+    tid: string;
     iat: number;
     exp: number;
   } | null>;
@@ -44,12 +46,11 @@ export interface TotpServicePort {
   hashRecoveryCode(rawCode: string): string;
   signChallengeToken(payload: {
     userId: string;
-    rememberMe: boolean;
     ver: number;
     exp: number;
   }): string;
   verifyChallengeToken(
     token: string,
     nowEpochSeconds?: number,
-  ): { userId: string; rememberMe: boolean; ver: number } | null;
+  ): { userId: string; ver: number } | null;
 }

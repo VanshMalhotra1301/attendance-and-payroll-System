@@ -95,6 +95,7 @@ export class InMemoryIdentityRepository implements IdentityRepository {
     sessionId: string,
     lastSeenAt: Date,
     ipAddress: string | null,
+    expiresAt?: Date,
   ): Promise<void> {
     const existing = this.store.userSessions.get(sessionId);
     if (existing && existing.revokedAt === null) {
@@ -102,6 +103,17 @@ export class InMemoryIdentityRepository implements IdentityRepository {
         ...existing,
         lastSeenAt,
         ipAddress: ipAddress ?? existing.ipAddress,
+        ...(expiresAt ? { expiresAt } : {}),
+      });
+    }
+  }
+
+  async setSessionClosingGrace(sessionId: string, graceExpiresAt: Date): Promise<void> {
+    const existing = this.store.userSessions.get(sessionId);
+    if (existing && existing.revokedAt === null && existing.expiresAt > graceExpiresAt) {
+      this.store.userSessions.set(sessionId, {
+        ...existing,
+        expiresAt: graceExpiresAt,
       });
     }
   }

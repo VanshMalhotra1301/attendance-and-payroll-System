@@ -23,7 +23,18 @@ import {
 } from '@shared/kernel';
 import { isManagementRole } from '@shared/security/permissions';
 import { getContainer } from '@infra/container';
-import { getOptionalAuthenticatedUser } from './auth/guards';
+import {
+  getOptionalAuthenticatedUser,
+  hasActiveCookieSessionForTabGate,
+} from './auth/guards';
+
+async function resolvePortalSessionOrDeferToGate() {
+  const session = await getOptionalAuthenticatedUser();
+  if (session) return session;
+  const canVerifyTab = await hasActiveCookieSessionForTabGate();
+  if (canVerifyTab) return null;
+  redirect('/login');
+}
 
 const REPORT_SLUG_TO_TYPE: Record<string, ReportType> = {
   'daily-monthly-attendance': 'DAILY_MONTHLY_ATTENDANCE',
@@ -37,8 +48,8 @@ const REPORT_SLUG_TO_TYPE: Record<string, ReportType> = {
 };
 
 export async function getAdminDashboardData() {
-  const session = await getOptionalAuthenticatedUser();
-  if (!session) redirect('/login');
+  const session = await resolvePortalSessionOrDeferToGate();
+  if (!session) return null;
   if (session.actor.mustChangePassword) redirect('/account?forcePasswordChange=1');
   if (!isManagementRole(session.ctx.role)) {
     redirect('/employee');
@@ -183,8 +194,8 @@ export async function getAdminDashboardData() {
 }
 
 export async function getAdminReportsPageData(reportTypeParam?: string) {
-  const session = await getOptionalAuthenticatedUser();
-  if (!session) redirect('/login');
+  const session = await resolvePortalSessionOrDeferToGate();
+  if (!session) return null;
   if (session.actor.mustChangePassword) redirect('/account?forcePasswordChange=1');
   if (!isManagementRole(session.ctx.role)) {
     redirect('/employee');
@@ -236,8 +247,8 @@ export async function getAdminReportsPageData(reportTypeParam?: string) {
 }
 
 export async function getEmployeeProfileAdminData(employeeId: string) {
-  const session = await getOptionalAuthenticatedUser();
-  if (!session) redirect('/login');
+  const session = await resolvePortalSessionOrDeferToGate();
+  if (!session) return null;
   if (session.actor.mustChangePassword) redirect('/account?forcePasswordChange=1');
   if (!isManagementRole(session.ctx.role)) {
     redirect('/employee');
@@ -287,8 +298,8 @@ export async function getEmployeeProfileAdminData(employeeId: string) {
 }
 
 export async function getAuditLogsPageData() {
-  const session = await getOptionalAuthenticatedUser();
-  if (!session) redirect('/login');
+  const session = await resolvePortalSessionOrDeferToGate();
+  if (!session) return null;
   if (session.actor.mustChangePassword) redirect('/account?forcePasswordChange=1');
   if (!isManagementRole(session.ctx.role)) {
     redirect('/employee');
@@ -324,8 +335,8 @@ export async function getAuditLogsPageData() {
 }
 
 export async function getUsersRolesPageData() {
-  const session = await getOptionalAuthenticatedUser();
-  if (!session) redirect('/login');
+  const session = await resolvePortalSessionOrDeferToGate();
+  if (!session) return null;
   if (session.actor.mustChangePassword) redirect('/account?forcePasswordChange=1');
   if (!isManagementRole(session.ctx.role)) {
     redirect('/employee');
@@ -382,8 +393,8 @@ export async function getUsersRolesPageData() {
 }
 
 export async function getAccountSecurityPageData() {
-  const session = await getOptionalAuthenticatedUser();
-  if (!session) redirect('/login');
+  const session = await resolvePortalSessionOrDeferToGate();
+  if (!session) return null;
 
   const ctx = session.ctx;
   const container = getContainer();
@@ -404,8 +415,8 @@ export async function getAccountSecurityPageData() {
 }
 
 export async function getEmployeeDashboardData() {
-  const session = await getOptionalAuthenticatedUser();
-  if (!session) redirect('/login');
+  const session = await resolvePortalSessionOrDeferToGate();
+  if (!session) return null;
   if (session.actor.mustChangePassword) redirect('/account?forcePasswordChange=1');
 
   const ctx = session.ctx;

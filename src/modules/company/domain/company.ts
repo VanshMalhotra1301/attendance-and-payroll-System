@@ -26,6 +26,7 @@ export interface OrganisationSettings {
   readonly maxFailedLoginAttempts: number;
   readonly lockoutDurationMinutes: number;
   readonly sessionMaxAgeMinutes: number;
+  readonly sessionIdleTimeoutMinutes: number;
   readonly rememberMeDays: number;
   readonly minPasswordLength: number;
   readonly enforcePasswordReuseCount: number;

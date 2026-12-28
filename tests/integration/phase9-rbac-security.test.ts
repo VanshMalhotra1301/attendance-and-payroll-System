@@ -32,7 +32,15 @@ import { GET as payslipsGet } from '@/app/api/v1/payroll/payslips/route';
 import { GET as payslipPdfGet } from '@/app/api/v1/payroll/payslips/[id]/pdf/route';
 import { GET as reportExportGet } from '@/app/api/v1/reports/[reportType]/export/route';
 
-async function apiLogin(email: string, password: string): Promise<{ cookie: string; status: number }> {
+async function apiLogin(
+  email: string,
+  password: string,
+): Promise<{
+  cookie: string;
+  tabToken: string;
+  headers: Record<string, string>;
+  status: number;
+}> {
   const config = getRuntimeConfig();
   const res = await loginPost(
     new Request('http://localhost/api/v1/auth/login', {
@@ -41,11 +49,16 @@ async function apiLogin(email: string, password: string): Promise<{ cookie: stri
       body: JSON.stringify({ email, password }),
     }),
   );
+  const json = (await res.json()) as { data?: { tabToken?: string } };
   const setCookie = res.headers.get('set-cookie') ?? '';
   const match = setCookie.match(new RegExp(`${config.sessionCookieName}=([^;]+)`));
+  const cookie = match?.[1] ? `${config.sessionCookieName}=${match[1]}` : '';
+  const tabToken = json.data?.tabToken ?? '';
   return {
     status: res.status,
-    cookie: match?.[1] ? `${config.sessionCookieName}=${match[1]}` : '',
+    cookie,
+    tabToken,
+    headers: { cookie, 'x-bhawani-tab': tabToken },
   };
 }
 
@@ -61,7 +74,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
 
     // Owner manages users, settings, audit logs, and read-only backup JSON snapshot
     const usersRes = await usersGet(
-      new Request('http://localhost/api/v1/users', { headers: { cookie: owner.cookie } }),
+      new Request('http://localhost/api/v1/users', { headers: owner.headers }),
     );
     expect(usersRes.status).toBe(200);
     expect(usersRes.headers.get('cache-control')).toContain('no-store');
@@ -71,7 +84,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const settingsRes = await settingsPatch(
       new Request('http://localhost/api/v1/company/settings', {
         method: 'PATCH',
-        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        headers: { ...owner.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           gstin: '07AABCB4821K1Z5',
           timeFormat: '24H',
@@ -83,7 +96,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
 
     const backupRes = await backupGet(
       new Request('http://localhost/api/v1/backups/export', {
-        headers: { cookie: owner.cookie },
+        headers: owner.headers,
       }),
     );
     expect(backupRes.status).toBe(200);
@@ -96,7 +109,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const adminAtt = await manualAttendancePost(
       new Request('http://localhost/api/v1/attendance/manual', {
         method: 'POST',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           employeeId: DEMO_IDS.bhawani.empRahul,
           attendanceDate: '2026-12-23',
@@ -111,26 +124,26 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const adminPayrollAllowed = await payrollRunsPost(
       new Request('http://localhost/api/v1/payroll/runs', {
         method: 'POST',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ year: 2026, month: 12, autoCalculate: true }),
       }),
     );
     expect(adminPayrollAllowed.status).toBe(201);
 
     const adminAuditBlocked = await auditGet(
-      new Request('http://localhost/api/v1/audit-logs', { headers: { cookie: admin.cookie } }),
+      new Request('http://localhost/api/v1/audit-logs', { headers: admin.headers }),
     );
     expect(adminAuditBlocked.status).toBe(403);
 
     const adminBackupBlocked = await backupGet(
-      new Request('http://localhost/api/v1/backups/export', { headers: { cookie: admin.cookie } }),
+      new Request('http://localhost/api/v1/backups/export', { headers: admin.headers }),
     );
     expect(adminBackupBlocked.status).toBe(403);
 
     const adminEditOwnerBlocked = await userPatch(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}`, {
         method: 'PATCH',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ role: 'ADMIN' }),
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
@@ -147,7 +160,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const docCreate = await empDocsPost(
       new Request(`http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/documents`, {
         method: 'POST',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           title: 'Aadhaar Copy',
           category: 'ID_PROOF',
@@ -165,7 +178,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const badDoc = await empDocsPost(
       new Request(`http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/documents`, {
         method: 'POST',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           title: 'XSS Vector',
           category: 'OTHER',
@@ -179,7 +192,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
 
     const docsList = await empDocsGet(
       new Request(`http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/documents`, {
-        headers: { cookie: admin.cookie },
+        headers: admin.headers,
       }),
       { params: Promise.resolve({ id: DEMO_IDS.bhawani.empRahul }) },
     );
@@ -188,7 +201,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const docDel = await empDocDelete(
       new Request(
         `http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/documents/${createdDoc.data.id}`,
-        { method: 'DELETE', headers: { cookie: admin.cookie } },
+        { method: 'DELETE', headers: admin.headers },
       ),
       { params: Promise.resolve({ id: DEMO_IDS.bhawani.empRahul, docId: createdDoc.data.id }) },
     );
@@ -200,7 +213,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
         await empSalaryGet(
           new Request(
             `http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/salary-packages`,
-            { headers: { cookie: admin.cookie } },
+            { headers: admin.headers },
           ),
           { params: Promise.resolve({ id: DEMO_IDS.bhawani.empRahul }) },
         )
@@ -214,7 +227,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
             `http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}/salary-packages`,
             {
               method: 'POST',
-              headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+              headers: { ...admin.headers, 'content-type': 'application/json' },
               body: JSON.stringify({
                 monthlyCtcMinor: 4900000,
                 effectiveFrom: '2026-12-26',
@@ -230,7 +243,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     expect(
       (
         await payrollRunsGet(
-          new Request('http://localhost/api/v1/payroll/runs', { headers: { cookie: admin.cookie } }),
+          new Request('http://localhost/api/v1/payroll/runs', { headers: admin.headers }),
         )
       ).status,
     ).toBe(200);
@@ -240,7 +253,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
         await bulkAttendancePost(
           new Request('http://localhost/api/v1/attendance/bulk', {
             method: 'POST',
-            headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+            headers: { ...admin.headers, 'content-type': 'application/json' },
             body: JSON.stringify({
               attendanceDate: '2026-12-24',
               status: 'PRESENT',
@@ -255,7 +268,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const adminAuthPolicyBlocked = await settingsPatch(
       new Request('http://localhost/api/v1/company/settings', {
         method: 'PATCH',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ maxFailedLoginAttempts: 10 }),
       }),
     );
@@ -265,7 +278,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const grantBlocked = await userPatch(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}`, {
         method: 'PATCH',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ grantedPermissions: ['audit:read'] }),
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.employee }) },
@@ -275,7 +288,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     // Owner views immutable audit trail filtering by SALARY revision
     const auditSalary = await auditGet(
       new Request('http://localhost/api/v1/audit-logs?action=SALARY', {
-        headers: { cookie: owner.cookie },
+        headers: owner.headers,
       }),
     );
     const auditJson = (await auditSalary.json()) as {
@@ -292,7 +305,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
       (
         await empGet(
           new Request(`http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empVikram}`, {
-            headers: { cookie: rahul.cookie },
+            headers: rahul.headers,
           }),
           { params: Promise.resolve({ id: DEMO_IDS.bhawani.empVikram }) },
         )
@@ -304,7 +317,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
         await empSalaryGet(
           new Request(
             `http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empVikram}/salary-packages`,
-            { headers: { cookie: rahul.cookie } },
+            { headers: rahul.headers },
           ),
           { params: Promise.resolve({ id: DEMO_IDS.bhawani.empVikram }) },
         )
@@ -316,7 +329,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
         await empPatch(
           new Request(`http://localhost/api/v1/employees/${DEMO_IDS.bhawani.empRahul}`, {
             method: 'PATCH',
-            headers: { cookie: rahul.cookie, 'content-type': 'application/json' },
+            headers: { ...rahul.headers, 'content-type': 'application/json' },
             body: JSON.stringify({ firstName: 'Tampered', expectedVersion: 1 }),
           }),
           { params: Promise.resolve({ id: DEMO_IDS.bhawani.empRahul }) },
@@ -329,7 +342,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
         await manualAttendancePost(
           new Request('http://localhost/api/v1/attendance/manual', {
             method: 'POST',
-            headers: { cookie: rahul.cookie, 'content-type': 'application/json' },
+            headers: { ...rahul.headers, 'content-type': 'application/json' },
             body: JSON.stringify({
               employeeId: DEMO_IDS.bhawani.empRahul,
               attendanceDate: '2026-12-22',
@@ -345,7 +358,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
         await paymentsPost(
           new Request('http://localhost/api/v1/payroll/payments', {
             method: 'POST',
-            headers: { cookie: rahul.cookie, 'content-type': 'application/json' },
+            headers: { ...rahul.headers, 'content-type': 'application/json' },
             body: JSON.stringify({
               payrollEntryId: '00000000-0000-4000-8000-000000000001',
               referenceNumber: 'UTR-HACK',
@@ -360,7 +373,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
         await usersPost(
           new Request('http://localhost/api/v1/users', {
             method: 'POST',
-            headers: { cookie: rahul.cookie, 'content-type': 'application/json' },
+            headers: { ...rahul.headers, 'content-type': 'application/json' },
             body: JSON.stringify({
               email: 'rogue@bhawaniauto.local',
               fullName: 'Rogue',
@@ -376,7 +389,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
       (
         await reportExportGet(
           new Request('http://localhost/api/v1/reports/MONTHLY_PAYROLL/export?format=csv', {
-            headers: { cookie: rahul.cookie },
+            headers: rahul.headers,
           }),
           { params: Promise.resolve({ reportType: 'MONTHLY_PAYROLL' }) },
         )
@@ -388,7 +401,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const decRunRes = await payrollRunsPost(
       new Request('http://localhost/api/v1/payroll/runs', {
         method: 'POST',
-        headers: { cookie: ownerForSlip.cookie, 'content-type': 'application/json' },
+        headers: { ...ownerForSlip.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ year: 2026, month: 12, autoCalculate: true }),
       }),
     );
@@ -399,7 +412,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const appRes = await payrollApprovePost(
       new Request(`http://localhost/api/v1/payroll/runs/${decRunJson.data.run.id}/approve`, {
         method: 'POST',
-        headers: { cookie: ownerForSlip.cookie, 'content-type': 'application/json' },
+        headers: { ...ownerForSlip.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ expectedVersion: decRunJson.data.run.version }),
       }),
       { params: Promise.resolve({ id: decRunJson.data.run.id }) },
@@ -409,7 +422,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
     const finRes = await payrollFinalizePost(
       new Request(`http://localhost/api/v1/payroll/runs/${decRunJson.data.run.id}/finalize`, {
         method: 'POST',
-        headers: { cookie: ownerForSlip.cookie, 'content-type': 'application/json' },
+        headers: { ...ownerForSlip.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           expectedVersion: appJson.data.run.version,
           acknowledgeWarnings: true,
@@ -421,7 +434,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
 
     const allSlipsRes = await payslipsGet(
       new Request('http://localhost/api/v1/payroll/payslips', {
-        headers: { cookie: ownerForSlip.cookie },
+        headers: ownerForSlip.headers,
       }),
     );
     const allSlipsJson = (await allSlipsRes.json()) as {
@@ -436,7 +449,7 @@ describe('Phase 9 API Acceptance & Security Suite (Bhawani Auto Parts)', () => {
       (
         await payslipPdfGet(
           new Request(`http://localhost/api/v1/payroll/payslips/${vikramSlip.id}/pdf`, {
-            headers: { cookie: rahul.cookie },
+            headers: rahul.headers,
           }),
           { params: Promise.resolve({ id: vikramSlip.id }) },
         )

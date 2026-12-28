@@ -24,6 +24,7 @@ import type {
   SalaryComponentDto,
   SalaryPaymentDto,
 } from '@shared/contracts';
+import { downloadAuthenticatedFile } from '@/lib/tab-session';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
@@ -949,10 +950,19 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                           <Button size="sm" variant="ghost" onClick={() => setViewingSlip(slip)} className="h-7 px-2">
                             <Eye className="h-3.5 w-3.5" />
                           </Button>
-                          <Button size="sm" variant="outline" asChild className="h-7 px-2">
-                            <a href={`/api/v1/payroll/payslips/${slip.id}/pdf`} download>
-                              <FileDown className="h-3.5 w-3.5" />
-                            </a>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2"
+                            aria-label={`Download PDF ${slip.payslipNumber}`}
+                            onClick={() =>
+                              void downloadAuthenticatedFile(
+                                `/api/v1/payroll/payslips/${slip.id}/pdf`,
+                                `${slip.payslipNumber}.pdf`,
+                              )
+                            }
+                          >
+                            <FileDown className="h-3.5 w-3.5" />
                           </Button>
                         </div>
                       </TableCell>

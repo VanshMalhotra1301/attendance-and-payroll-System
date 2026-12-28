@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function AdminDashboardPage() {
   const data = await getAdminDashboardData();
+  if (!data) return null;
 
   return (
     <AdminWorkspace

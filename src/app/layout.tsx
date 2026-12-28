@@ -22,11 +22,47 @@ const THEME_INIT_SCRIPT = `
 })();
 `;
 
+const TAB_FETCH_INIT_SCRIPT = `
+(function() {
+  try {
+    if (typeof window === 'undefined' || !window.fetch) return;
+    var origFetch = window.fetch;
+    window.fetch = function(input, init) {
+      try {
+        var reqUrl = typeof input === 'string'
+          ? input
+          : (input && typeof input === 'object' && 'url' in input ? input.url : String(input));
+        var parsed = new URL(reqUrl, window.location.origin);
+        if (parsed.origin === window.location.origin) {
+          var token = window.sessionStorage.getItem('bhawani_tab_token');
+          if (token && token.length >= 16) {
+            var headers = new Headers(
+              (init && init.headers) ||
+              (input && typeof input === 'object' && 'headers' in input ? input.headers : undefined)
+            );
+            if (!headers.has('x-bhawani-tab')) {
+              headers.set('x-bhawani-tab', token);
+            }
+            if (typeof Request !== 'undefined' && input instanceof Request) {
+              input = new Request(input, { headers: headers });
+              return origFetch.call(this, input, init);
+            }
+            init = Object.assign({}, init || {}, { headers: headers });
+          }
+        }
+      } catch (e) {}
+      return origFetch.call(this, input, init);
+    };
+  } catch (e) {}
+})();
+`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${inter.variable} ${jetbrains.variable}`} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: TAB_FETCH_INIT_SCRIPT }} />
       </head>
       <body className="min-h-screen font-sans antialiased">
         <ThemeProvider>

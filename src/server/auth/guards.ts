@@ -14,9 +14,12 @@ import { isManagementRole } from '@shared/security/permissions';
 import { getRuntimeConfig } from '@infra/config/runtime';
 import { getAppContainer, type AppContainer } from '@infra/container';
 
+import { TAB_TOKEN_HEADER } from '@/lib/tab-session';
+
 export interface AuthGuardOptions {
   readonly request?: Request;
   readonly rawToken?: string;
+  readonly tabToken?: string;
   readonly container?: AppContainer;
   readonly requestId?: string;
 }
@@ -57,11 +60,19 @@ export function extractRequestIp(request?: Request, headerMap?: Headers): string
 
 async function resolveSessionTokenAndIp(
   options?: AuthGuardOptions,
-): Promise<{ rawToken: string | undefined; ipAddress: string | null; requestId: string }> {
+): Promise<{
+  rawToken: string | undefined;
+  tabToken: string | null;
+  requireTabToken: boolean;
+  ipAddress: string | null;
+  requestId: string;
+}> {
   const config = getRuntimeConfig();
   if (options && 'rawToken' in options) {
     return {
       rawToken: options.rawToken,
+      tabToken: options.tabToken ?? null,
+      requireTabToken: 'tabToken' in options,
       ipAddress: options.request ? extractRequestIp(options.request) : null,
       requestId:
         options.requestId ?? options.request?.headers.get('x-request-id') ?? randomUUID(),
@@ -72,16 +83,18 @@ async function resolveSessionTokenAndIp(
       options.request.headers.get('cookie'),
       config.sessionCookieName,
     );
+    const tabToken = options.request.headers.get(TAB_TOKEN_HEADER);
     const requestId = options.requestId ?? options.request.headers.get('x-request-id') ?? randomUUID();
     const ipAddress = extractRequestIp(options.request);
-    return { rawToken, ipAddress, requestId };
+    return { rawToken, tabToken, requireTabToken: true, ipAddress, requestId };
   }
 
   const [cookieStore, headerList] = await Promise.all([cookies(), headers()]);
   const rawToken = cookieStore.get(config.sessionCookieName)?.value;
+  const tabToken = headerList.get(TAB_TOKEN_HEADER);
   const requestId = options?.requestId ?? headerList.get('x-request-id') ?? randomUUID();
   const ipAddress = extractRequestIp(undefined, headerList);
-  return { rawToken, ipAddress, requestId };
+  return { rawToken, tabToken, requireTabToken: true, ipAddress, requestId };
 }
 
 const resolveSessionFromCookiesCached = cache(
@@ -89,7 +102,8 @@ const resolveSessionFromCookiesCached = cache(
     const config = getRuntimeConfig();
     const [cookieStore, headerList] = await Promise.all([cookies(), headers()]);
     const rawToken = cookieStore.get(config.sessionCookieName)?.value;
-    if (!rawToken) return null;
+    const tabToken = headerList.get(TAB_TOKEN_HEADER);
+    if (!rawToken || !tabToken) return null;
 
     const requestId = headerList.get('x-request-id') ?? randomUUID();
     const ipAddress = extractRequestIp(undefined, headerList);
@@ -98,6 +112,7 @@ const resolveSessionFromCookiesCached = cache(
       rawToken,
       requestId,
       ipAddress,
+      { tabToken, requireTabToken: true },
     );
     if (!resolved) return null;
 
@@ -112,6 +127,14 @@ const resolveSessionFromCookiesCached = cache(
   },
 );
 
+export const hasActiveCookieSessionForTabGate = cache(async (): Promise<boolean> => {
+  const config = getRuntimeConfig();
+  const cookieStore = await cookies();
+  const rawToken = cookieStore.get(config.sessionCookieName)?.value;
+  if (!rawToken) return false;
+  return getAppContainer().services.auth.hasActiveCookieSessionForGate(rawToken);
+});
+
 export async function getOptionalAuthenticatedUser(
   options?: AuthGuardOptions,
 ): Promise<AuthenticatedPrincipal | null> {
@@ -119,7 +142,8 @@ export async function getOptionalAuthenticatedUser(
     return resolveSessionFromCookiesCached();
   }
 
-  const { rawToken, ipAddress, requestId } = await resolveSessionTokenAndIp(options);
+  const { rawToken, tabToken, requireTabToken, ipAddress, requestId } =
+    await resolveSessionTokenAndIp(options);
   if (!rawToken) return null;
 
   const container = options.container ?? getAppContainer();
@@ -127,6 +151,7 @@ export async function getOptionalAuthenticatedUser(
     rawToken,
     requestId,
     ipAddress,
+    { tabToken, requireTabToken },
   );
   if (!resolved) return null;
 

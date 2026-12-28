@@ -10,7 +10,6 @@ const PermissionEnumSchema = z.enum(ALL_PERMISSIONS);
 export const LoginRequestSchema = z.object({
   email: z.string().trim().email().transform((v) => v.toLowerCase()),
   password: z.string().min(8).max(128),
-  rememberMe: z.boolean().optional(),
 });
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 

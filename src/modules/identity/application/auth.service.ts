@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import type {
   AcceptInviteRequest,
   ActorSessionDto,
@@ -53,6 +54,7 @@ export interface AuthSessionResult {
   readonly mfaRequired?: false;
   readonly actor: ActorSessionDto;
   readonly signedToken: string;
+  readonly tabToken: string;
   readonly expiresAt: Date;
 }
 
@@ -258,8 +260,9 @@ export class AuthService {
             payslipPrefix: 'BAP',
             maxFailedLoginAttempts: 5,
             lockoutDurationMinutes: 15,
-            sessionMaxAgeMinutes: 10080,
-            rememberMeDays: 30,
+            sessionMaxAgeMinutes: 480,
+            sessionIdleTimeoutMinutes: 30,
+            rememberMeDays: 0,
             minPasswordLength: 10,
             enforcePasswordReuseCount: 3,
             requireMfaForOwner: false,
@@ -498,7 +501,6 @@ export class AuthService {
       const challengeExp = new Date(now.getTime() + 5 * 60_000);
       const challengeToken = this.totp.signChallengeToken({
         userId: user.id,
-        rememberMe: Boolean(input.rememberMe),
         ver: user.sessionVersion,
         exp: Math.floor(challengeExp.getTime() / 1000),
       });
@@ -527,7 +529,6 @@ export class AuthService {
     }
 
     return this.issueSessionAndAudit(user, settings, {
-      rememberMe: Boolean(input.rememberMe),
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
       requestId: meta.requestId,
@@ -636,7 +637,6 @@ export class AuthService {
       user,
       settings,
       {
-        rememberMe: challenge.rememberMe,
         ipAddress: meta.ipAddress,
         userAgent: meta.userAgent,
         requestId: meta.requestId,
@@ -660,12 +660,22 @@ export class AuthService {
     rawToken: string | undefined,
     requestId: string,
     ipAddress: string | null = null,
+    options?: {
+      readonly tabToken?: string | null;
+      readonly requireTabToken?: boolean;
+    },
   ): Promise<{ context: OrgContext; actor: ActorSessionDto; sessionId: string } | null> {
     this.assertModeAllowed();
     if (!rawToken) return null;
 
     const claims = await this.tokens.verifySessionToken(rawToken);
     if (!claims) return null;
+
+    if (options?.requireTabToken || (options?.tabToken !== undefined && options.tabToken !== null)) {
+      if (!this.verifyBoundTabToken(claims.tid, options?.tabToken)) {
+        return null;
+      }
+    }
 
     const [sessionWithUser, settings] = await Promise.all([
       this.identityRepo.findSessionWithUserById(claims.sid),
@@ -683,6 +693,17 @@ export class AuthService {
       return null;
     }
     if (user.lockedUntil && user.lockedUntil > now) {
+      return null;
+    }
+
+    const idleTimeoutMinutes = Math.min(Math.max(settings?.sessionIdleTimeoutMinutes ?? 30, 1), 480);
+    const idleElapsedMs = now.getTime() - session.lastSeenAt.getTime();
+    if (idleElapsedMs > idleTimeoutMinutes * 60_000) {
+      try {
+        await this.identityRepo.revokeSessionById(session.id, now);
+      } catch {
+        // Non-fatal idle cleanup
+      }
       return null;
     }
 
@@ -723,13 +744,19 @@ export class AuthService {
       lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
     };
 
-    // Keep session lastSeenAt fresh when idle > 5m (avoids blocking rapid page-to-page navigation writes)
-    if (now.getTime() - session.lastSeenAt.getTime() > 300_000) {
+    const ttlSeconds = this.resolveSessionTtlSeconds(settings);
+    const maxAbsoluteExpiresAt = new Date(session.createdAt.getTime() + ttlSeconds * 1000);
+    const isWithinCloseGrace =
+      session.expiresAt.getTime() - now.getTime() <= 30_000 && maxAbsoluteExpiresAt > now;
+    const activityIntervalMs = Math.min(60_000, Math.floor((idleTimeoutMinutes * 60_000) / 3));
+
+    if (isWithinCloseGrace || idleElapsedMs > activityIntervalMs) {
       try {
         await this.identityRepo.touchSessionActivity(
           session.id,
           now,
           ipAddress ?? session.ipAddress,
+          isWithinCloseGrace ? maxAbsoluteExpiresAt : undefined,
         );
       } catch {
         // Non-fatal activity timestamp refresh
@@ -737,6 +764,52 @@ export class AuthService {
     }
 
     return { context, actor, sessionId: session.id };
+  }
+
+  /**
+   * Minimal gate check used exclusively by top-level browser document requests (before tab header is available)
+   * to distinguish an active cookie awaiting sessionStorage tab verification from an unauthenticated visitor.
+   * Never returns user PII, employee data, or permissions.
+   */
+  async hasActiveCookieSessionForGate(rawToken: string | undefined): Promise<boolean> {
+    this.assertModeAllowed();
+    if (!rawToken) return false;
+    const claims = await this.tokens.verifySessionToken(rawToken);
+    if (!claims) return false;
+
+    const [sessionWithUser, settings] = await Promise.all([
+      this.identityRepo.findSessionWithUserById(claims.sid),
+      this.companyRepo.getOrganisationSettings(),
+    ]);
+    if (!sessionWithUser) return false;
+
+    const { session, user } = sessionWithUser;
+    const now = this.clock.now();
+    if (session.revokedAt !== null || session.expiresAt <= now) return false;
+    if (user.status !== 'ACTIVE' || user.sessionVersion !== claims.ver) return false;
+    if (user.lockedUntil && user.lockedUntil > now) return false;
+
+    const idleTimeoutMinutes = Math.min(Math.max(settings?.sessionIdleTimeoutMinutes ?? 30, 1), 480);
+    if (now.getTime() - session.lastSeenAt.getTime() > idleTimeoutMinutes * 60_000) {
+      return false;
+    }
+    return true;
+  }
+
+  async markTabClosing(rawToken: string | undefined, tabToken: string | undefined): Promise<boolean> {
+    this.assertModeAllowed();
+    if (!rawToken || !tabToken) return false;
+    const claims = await this.tokens.verifySessionToken(rawToken);
+    if (!claims || !this.verifyBoundTabToken(claims.tid, tabToken)) {
+      return false;
+    }
+    const existing = await this.identityRepo.findSessionById(claims.sid);
+    if (!existing || existing.revokedAt !== null) return false;
+
+    // 8s grace window cleanly preserves normal F5 page refresh while expiring closed tabs quickly
+    const graceExpiresAt = new Date(this.clock.now().getTime() + 8_000);
+    await this.identityRepo.setSessionClosingGrace(claims.sid, graceExpiresAt);
+    return true;
   }
 
   // ===========================================================================
@@ -862,6 +935,7 @@ export class AuthService {
   ): Promise<{
     readonly changed: true;
     readonly signedToken: string;
+    readonly tabToken: string;
     readonly expiresAt: Date;
     readonly actor: ActorSessionDto;
   }> {
@@ -899,13 +973,14 @@ export class AuthService {
     const currentSession = currentSessionId
       ? await this.identityRepo.findSessionById(currentSessionId)
       : null;
-    const rememberMe = currentSession?.rememberMe ?? false;
-    const ttlSec = this.resolveSessionTtlSeconds(settings, rememberMe);
+    const ttlSec = this.resolveSessionTtlSeconds(settings);
     const expiresAt = new Date(now.getTime() + ttlSec * 1000);
     const rotatedSessionId = this.ids.nextId();
     const nextVersion = user.sessionVersion + 1;
     const parsedUa = parseUserAgentSummary(meta.userAgent ?? currentSession?.userAgent);
     const wasFirstLogin = user.mustChangePassword;
+    const tabToken = this.tokens.generateOpaqueToken().raw;
+    const tid = this.tokens.sha256Hex(tabToken);
 
     const updatedUser: User = {
       ...user,
@@ -925,7 +1000,7 @@ export class AuthService {
       userAgent: meta.userAgent ?? currentSession?.userAgent ?? null,
       deviceLabel: parsedUa.deviceLabel,
       browserName: parsedUa.browserName,
-      rememberMe,
+      rememberMe: false,
       expiresAt,
       revokedAt: null,
       lastSeenAt: now,
@@ -954,12 +1029,13 @@ export class AuthService {
       sub: updatedUser.id,
       role: updatedUser.role,
       ver: nextVersion,
+      tid,
       iat: Math.floor(now.getTime() / 1000),
       exp: Math.floor(expiresAt.getTime() / 1000),
     });
 
     const actor = await this.buildActorDto(updatedUser);
-    return { changed: true, signedToken, expiresAt, actor };
+    return { changed: true, signedToken, tabToken, expiresAt, actor };
   }
 
   async listMySessions(
@@ -2129,8 +2205,10 @@ export class AuthService {
     };
 
     const sessionId = this.ids.nextId();
-    const ttlSec = this.resolveSessionTtlSeconds(settings, false);
+    const ttlSec = this.resolveSessionTtlSeconds(settings);
     const expiresAt = new Date(now.getTime() + ttlSec * 1000);
+    const tabToken = this.tokens.generateOpaqueToken().raw;
+    const tid = this.tokens.sha256Hex(tabToken);
     const parsedUa = parseUserAgentSummary(meta.userAgent);
     const session: UserSession = {
       id: sessionId,
@@ -2202,12 +2280,13 @@ export class AuthService {
       sub: user.id,
       role: user.role,
       ver: user.sessionVersion,
+      tid,
       iat: Math.floor(now.getTime() / 1000),
       exp: Math.floor(expiresAt.getTime() / 1000),
     });
 
     const actor = await this.buildActorDto(updatedUser);
-    return { actor, signedToken, expiresAt };
+    return { actor, signedToken, tabToken, expiresAt };
   }
 
   async logout(
@@ -2278,25 +2357,27 @@ export class AuthService {
     }
   }
 
+  private verifyBoundTabToken(expectedTid: string, suppliedTabToken?: string | null): boolean {
+    if (!suppliedTabToken || suppliedTabToken.length < 16) return false;
+    const suppliedTid = this.tokens.sha256Hex(suppliedTabToken);
+    const a = Buffer.from(expectedTid, 'utf8');
+    const b = Buffer.from(suppliedTid, 'utf8');
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+
   private resolveSessionTtlSeconds(
-    settings: { sessionMaxAgeMinutes: number; rememberMeDays: number } | null,
-    rememberMe: boolean,
+    settings: { sessionMaxAgeMinutes: number } | null,
   ): number {
-    if (rememberMe) {
-      const days = settings?.rememberMeDays ?? 30;
-      return days * 24 * 60 * 60;
-    }
     if (settings?.sessionMaxAgeMinutes) {
-      return settings.sessionMaxAgeMinutes * 60;
+      return Math.min(Math.max(settings.sessionMaxAgeMinutes, 1), 1440) * 60;
     }
-    return this.sessionTtlSeconds;
+    return Math.min(this.sessionTtlSeconds, 24 * 60 * 60);
   }
 
   private async issueSessionAndAudit(
     user: User,
     settings: Awaited<ReturnType<CompanyStructureRepository['getOrganisationSettings']>>,
     meta: {
-      rememberMe: boolean;
       ipAddress: string | null;
       userAgent: string | null;
       requestId: string;
@@ -2305,9 +2386,11 @@ export class AuthService {
     extraTxOps?: (tx: Parameters<Parameters<UnitOfWork['runInTransaction']>[0]>[0]) => Promise<void>,
   ): Promise<AuthSessionResult> {
     const now = this.clock.now();
-    const ttlSeconds = this.resolveSessionTtlSeconds(settings, meta.rememberMe);
+    const ttlSeconds = this.resolveSessionTtlSeconds(settings);
     const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
     const parsedUa = parseUserAgentSummary(meta.userAgent);
+    const tabToken = this.tokens.generateOpaqueToken().raw;
+    const tid = this.tokens.sha256Hex(tabToken);
 
     const session: UserSession = {
       id: this.ids.nextId(),
@@ -2317,7 +2400,7 @@ export class AuthService {
       userAgent: meta.userAgent,
       deviceLabel: parsedUa.deviceLabel,
       browserName: parsedUa.browserName,
-      rememberMe: meta.rememberMe,
+      rememberMe: false,
       expiresAt,
       revokedAt: null,
       lastSeenAt: now,
@@ -2368,7 +2451,7 @@ export class AuthService {
             email: user.email,
             role: user.role,
             deviceLabel: session.deviceLabel,
-            rememberMe: meta.rememberMe,
+            rememberMe: false,
           },
         },
         tx,
@@ -2380,12 +2463,13 @@ export class AuthService {
       sub: user.id,
       role: user.role,
       ver: user.sessionVersion,
+      tid,
       iat: Math.floor(now.getTime() / 1000),
       exp: Math.floor(expiresAt.getTime() / 1000),
     });
 
     const actor = await this.buildActorDto(updatedUser);
-    return { actor, signedToken, expiresAt };
+    return { actor, signedToken, tabToken, expiresAt };
   }
 
   private async recordFailedLogin(

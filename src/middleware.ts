@@ -16,6 +16,7 @@ const PUBLIC_PATHS = new Set([
   '/api/v1/auth/login',
   '/api/v1/auth/mfa/verify-login',
   '/api/v1/auth/logout',
+  '/api/v1/auth/tab-close',
   '/api/v1/auth/password-reset/request',
   '/api/v1/auth/password-reset/confirm',
   '/api/v1/auth/invites/preview',
@@ -93,7 +94,7 @@ export async function middleware(request: NextRequest) {
     if (!claims) {
       return absoluteRedirect(request, '/login');
     }
-    // Authenticated token routes through Server Component so DB revocation is verified cleanly
+    // Authenticated token still routes through Server Component so tab-bound verification applies cleanly
     return applySecurityHeaders(NextResponse.next(), true);
   }
 

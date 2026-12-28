@@ -11,6 +11,7 @@ export default async function AdminEmployeeProfilePage({
 }) {
   const { id } = await params;
   const data = await getEmployeeProfileAdminData(id);
+  if (!data) return null;
 
   return (
     <>

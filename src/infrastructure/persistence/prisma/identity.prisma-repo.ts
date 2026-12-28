@@ -298,6 +298,7 @@ export class PrismaIdentityRepository implements IdentityRepository {
     sessionId: string,
     lastSeenAt: Date,
     ipAddress: string | null,
+    expiresAt?: Date,
   ): Promise<void> {
     const db = this.uow.resolveExecutor();
     await db.userSession.updateMany({
@@ -305,7 +306,20 @@ export class PrismaIdentityRepository implements IdentityRepository {
       data: {
         lastSeenAt,
         ...(ipAddress ? { ipAddress } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
       },
+    });
+  }
+
+  async setSessionClosingGrace(sessionId: string, graceExpiresAt: Date): Promise<void> {
+    const db = this.uow.resolveExecutor();
+    await db.userSession.updateMany({
+      where: {
+        id: sessionId,
+        revokedAt: null,
+        expiresAt: { gt: graceExpiresAt },
+      },
+      data: { expiresAt: graceExpiresAt },
     });
   }
 

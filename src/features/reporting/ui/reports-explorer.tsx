@@ -14,6 +14,7 @@ import {
   Search,
 } from 'lucide-react';
 import type { EmployeeDto, ReportColumnDto, ReportRowDto, ReportTableResultDto, ReportType } from '@shared/contracts';
+import { downloadAuthenticatedFile } from '@/lib/tab-session';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
@@ -188,23 +189,37 @@ export function ReportsExplorer({
 
         {canExport && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" asChild className="gap-1.5">
-              <a href={exportHref('csv')} download>
-                <Download className="h-3.5 w-3.5" />
-                Export CSV
-              </a>
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+              onClick={() =>
+                void downloadAuthenticatedFile(exportHref('csv'), `${activeType.toLowerCase()}.csv`)
+              }
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
             </Button>
-            <Button variant="outline" size="sm" asChild className="gap-1.5">
-              <a href={exportHref('xlsx')} download>
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                Export XLSX
-              </a>
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+              onClick={() =>
+                void downloadAuthenticatedFile(exportHref('xlsx'), `${activeType.toLowerCase()}.xlsx`)
+              }
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Export XLSX
             </Button>
-            <Button size="sm" asChild className="gap-1.5">
-              <a href={exportHref('pdf')} download>
-                <FileText className="h-3.5 w-3.5" />
-                Export PDF
-              </a>
+            <Button
+              size="sm"
+              className="gap-1.5"
+              onClick={() =>
+                void downloadAuthenticatedFile(exportHref('pdf'), `${activeType.toLowerCase()}.pdf`)
+              }
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Export PDF
             </Button>
           </div>
         )}

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ArrowLeft, ArrowRight, LockKeyhole } from 'lucide-react';
 import type { ActorSessionDto } from '@shared/contracts';
 import { isManagementRole } from '@shared/security/permissions';
+import { setStoredTabToken } from '@/lib/tab-session';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
 import { Input } from '@components/ui/input';
@@ -16,7 +17,6 @@ export function LoginForm({ nextPath = null }: { nextPath?: string | null }) {
   const { toast } = useToast();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -62,7 +62,6 @@ export function LoginForm({ nextPath = null }: { nextPath?: string | null }) {
         body: JSON.stringify({
           email: email.trim(),
           password,
-          rememberMe,
         }),
       });
 
@@ -70,6 +69,7 @@ export function LoginForm({ nextPath = null }: { nextPath?: string | null }) {
         ok: boolean;
         data?: {
           actor?: ActorSessionDto;
+          tabToken?: string;
           mfaRequired?: boolean;
           mfaChallengeToken?: string;
         };
@@ -90,6 +90,9 @@ export function LoginForm({ nextPath = null }: { nextPath?: string | null }) {
       }
 
       if (json.data.actor) {
+        if (json.data.tabToken) {
+          setStoredTabToken(json.data.tabToken);
+        }
         completeLoginRedirect(json.data.actor);
       }
     } catch {
@@ -119,7 +122,7 @@ export function LoginForm({ nextPath = null }: { nextPath?: string | null }) {
 
       const json = (await response.json()) as {
         ok: boolean;
-        data?: { actor: ActorSessionDto };
+        data?: { actor: ActorSessionDto; tabToken?: string };
         error?: { message: string };
       };
 
@@ -129,6 +132,9 @@ export function LoginForm({ nextPath = null }: { nextPath?: string | null }) {
         return;
       }
 
+      if (json.data.tabToken) {
+        setStoredTabToken(json.data.tabToken);
+      }
       completeLoginRedirect(json.data.actor);
     } catch {
       setErrorMessage('Unable to verify code. Please try again.');
@@ -223,16 +229,6 @@ export function LoginForm({ nextPath = null }: { nextPath?: string | null }) {
                 autoComplete="current-password"
               />
             </div>
-
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-input"
-              />
-              <span>Keep me signed in</span>
-            </label>
 
             {errorMessage && (
               <div className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">

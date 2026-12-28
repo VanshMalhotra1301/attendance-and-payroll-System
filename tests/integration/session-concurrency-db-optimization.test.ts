@@ -5,6 +5,7 @@ import { resetRateLimiterForTests } from '@/server/rate-limit';
 import { DEMO_ACCOUNTS, DEMO_IDS } from '@infra/persistence/memory/seed';
 import { POST as loginPost } from '@/app/api/v1/auth/login/route';
 import { POST as logoutPost } from '@/app/api/v1/auth/logout/route';
+import { POST as tabClosePost } from '@/app/api/v1/auth/tab-close/route';
 import { GET as meGet } from '@/app/api/v1/auth/me/route';
 import { POST as pwChangePost } from '@/app/api/v1/auth/password/change/route';
 import { DELETE as sessionsOtherDelete, GET as sessionsGet } from '@/app/api/v1/auth/sessions/route';
@@ -19,7 +20,7 @@ import { GET as payslipPdfGet } from '@/app/api/v1/payroll/payslips/[id]/pdf/rou
 async function apiLoginAs(
   email: string,
   password: string,
-  opts?: { userAgent?: string; ip?: string; rememberMe?: boolean },
+  opts?: { userAgent?: string; ip?: string },
 ) {
   const config = getRuntimeConfig();
   const res = await loginPost(
@@ -35,7 +36,6 @@ async function apiLoginAs(
       body: JSON.stringify({
         email,
         password,
-        rememberMe: opts?.rememberMe ?? false,
       }),
     }),
   );
@@ -48,17 +48,25 @@ async function apiLoginAs(
         role: string;
         mustChangePassword: boolean;
       };
+      tabToken?: string;
     };
     error?: { code: string; message: string };
   };
   const setCookie = res.headers.get('set-cookie') ?? '';
   const match = setCookie.match(new RegExp(`${config.sessionCookieName}=([^;]+)`));
+  const cookie = match?.[1] ? `${config.sessionCookieName}=${match[1]}` : '';
+  const tabToken = json.data?.tabToken ?? '';
   return {
     status: res.status,
     headers: res.headers,
     setCookie,
     json,
-    cookie: match?.[1] ? `${config.sessionCookieName}=${match[1]}` : '',
+    cookie,
+    tabToken,
+    authHeaders: {
+      cookie,
+      'x-bhawani-tab': tabToken,
+    },
     rawToken: match?.[1] ?? '',
   };
 }
@@ -85,6 +93,8 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       expect(logins[i]!.json.data?.actor?.role).toBe(DEMO_ACCOUNTS[i]!.role);
       expect(logins[i]!.headers.get('cache-control')).toContain('no-store');
       expect(logins[i]!.setCookie.toLowerCase()).toContain('httponly');
+      expect(logins[i]!.setCookie).not.toContain('Max-Age=');
+      expect(logins[i]!.setCookie).not.toContain('Expires=');
     }
 
     // Verify all 3 sessions resolve cleanly to their exact own actor identity simultaneously
@@ -92,7 +102,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       logins.map((l) =>
         meGet(
           new Request('http://localhost/api/v1/auth/me', {
-            headers: { cookie: l.cookie },
+            headers: l.authHeaders,
           }),
         ),
       ),
@@ -107,28 +117,73 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       expect(body.data.profile.role).toBe(DEMO_ACCOUNTS[i]!.role);
     }
 
-    // Logging out Admin leaves Owner and Employee completely active
-    const logoutAdmin = await logoutPost(
-      new Request('http://localhost/api/v1/auth/logout', {
-        method: 'POST',
-        headers: { cookie: logins[1]!.cookie },
+    // Cookie without matching tab header is strictly rejected on server API layer (401)
+    const missingTabHeaderRes = await meGet(
+      new Request('http://localhost/api/v1/auth/me', {
+        headers: { cookie: logins[0]!.cookie },
       }),
     );
-    expect(logoutAdmin.status).toBe(200);
+    expect(missingTabHeaderRes.status).toBe(401);
 
-    const adminAfterLogout = await meGet(
-      new Request('http://localhost/api/v1/auth/me', { headers: { cookie: logins[1]!.cookie } }),
+    const mismatchedTabHeaderRes = await meGet(
+      new Request('http://localhost/api/v1/auth/me', {
+        headers: { cookie: logins[0]!.cookie, 'x-bhawani-tab': logins[1]!.tabToken },
+      }),
     );
-    expect(adminAfterLogout.status).toBe(401);
+    expect(mismatchedTabHeaderRes.status).toBe(401);
+
+    // Tab-close beacon revokes/shortens ONLY Admin's session without affecting Owner or Employee
+    const tabCloseAdmin = await tabClosePost(
+      new Request('http://localhost/api/v1/auth/tab-close', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: logins[1]!.cookie },
+        body: JSON.stringify({ tabToken: logins[1]!.tabToken }),
+      }),
+    );
+    expect(tabCloseAdmin.status).toBe(200);
+
+    // After grace window elapses, closing tab's session is expired while Owner and Employee stay active
+    const container = getContainer();
+    const adminSessions = await container.repositories.identity.listSessionsForUser(
+      DEMO_IDS.users.admin,
+      false,
+    );
+    expect(adminSessions[0]!.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(10_000);
+    await container.repositories.identity.updateSession({
+      ...adminSessions[0]!,
+      expiresAt: new Date(Date.now() - 1000),
+    });
+
+    const adminAfterClose = await meGet(
+      new Request('http://localhost/api/v1/auth/me', { headers: logins[1]!.authHeaders }),
+    );
+    expect(adminAfterClose.status).toBe(401);
 
     for (const activeIdx of [0, 2]) {
       const stillAlive = await meGet(
         new Request('http://localhost/api/v1/auth/me', {
-          headers: { cookie: logins[activeIdx]!.cookie },
+          headers: logins[activeIdx]!.authHeaders,
         }),
       );
       expect(stillAlive.status).toBe(200);
     }
+
+    // Explicit logout on Owner revokes Owner immediately while Employee stays active
+    const logoutOwner = await logoutPost(
+      new Request('http://localhost/api/v1/auth/logout', {
+        method: 'POST',
+        headers: logins[0]!.authHeaders,
+      }),
+    );
+    expect(logoutOwner.status).toBe(200);
+    expect(
+      (await meGet(new Request('http://localhost/api/v1/auth/me', { headers: logins[0]!.authHeaders })))
+        .status,
+    ).toBe(401);
+    expect(
+      (await meGet(new Request('http://localhost/api/v1/auth/me', { headers: logins[2]!.authHeaders })))
+        .status,
+    ).toBe(200);
   });
 
   it('allows multiple active sessions per user, supports logout-all-other-devices, and lets Owner/Admin revoke an individual employee session', async () => {
@@ -142,23 +197,20 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const empDesktop = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password, {
       ip: '10.1.1.51',
       userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/126.0',
-      rememberMe: true,
     });
     const empMobile = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password, {
       ip: '10.1.1.52',
       userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Safari/604.1',
-      rememberMe: false,
     });
     const empTablet = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password, {
       ip: '10.1.1.53',
       userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0',
-      rememberMe: false,
     });
 
-    // Employee sees all 3 active device sessions and verify rememberMe flags
+    // Employee sees all 3 active tab sessions and verifies Remember Me is permanently disabled
     const selfSessionsRes = await sessionsGet(
       new Request('http://localhost/api/v1/auth/sessions', {
-        headers: { cookie: empDesktop.cookie },
+        headers: empDesktop.authHeaders,
       }),
     );
     const selfSessions = (await selfSessionsRes.json()) as {
@@ -170,19 +222,13 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       }>;
     };
     expect(selfSessions.data).toHaveLength(3);
-    expect(selfSessions.data.some((s) => s.rememberMe && s.isCurrent)).toBe(true);
-
-    // Inspect session TTL difference between rememberMe (30d) vs standard (7d)
-    const desktopSession = selfSessions.data.find((s) => s.isCurrent)!;
-    const mobileSession = selfSessions.data.find((s) => !s.rememberMe)!;
-    const diffMs =
-      new Date(desktopSession.expiresAt).getTime() - new Date(mobileSession.expiresAt).getTime();
-    expect(diffMs).toBeGreaterThan(20 * 24 * 60 * 60 * 1000);
+    expect(selfSessions.data.every((s) => s.rememberMe === false)).toBe(true);
+    expect(selfSessions.data.some((s) => s.isCurrent)).toBe(true);
 
     // Admin inspects Employee detail and sees 3 active sessions, and revokes ONLY Mobile session
     const detailBeforeRes = await userDetailGet(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}`, {
-        headers: { cookie: admin.cookie },
+        headers: admin.authHeaders,
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.employee }) },
     );
@@ -198,7 +244,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const singleRevokeRes = await userRevokePost(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}/revoke-sessions`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: admin.cookie },
+        headers: { 'content-type': 'application/json', ...admin.authHeaders },
         body: JSON.stringify({ sessionId: mobileTarget.id, reason: 'Lost phone' }),
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.employee }) },
@@ -211,21 +257,21 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     expect(
       (
         await meGet(
-          new Request('http://localhost/api/v1/auth/me', { headers: { cookie: empMobile.cookie } }),
+          new Request('http://localhost/api/v1/auth/me', { headers: empMobile.authHeaders }),
         )
       ).status,
     ).toBe(401);
     expect(
       (
         await meGet(
-          new Request('http://localhost/api/v1/auth/me', { headers: { cookie: empDesktop.cookie } }),
+          new Request('http://localhost/api/v1/auth/me', { headers: empDesktop.authHeaders }),
         )
       ).status,
     ).toBe(200);
     expect(
       (
         await meGet(
-          new Request('http://localhost/api/v1/auth/me', { headers: { cookie: empTablet.cookie } }),
+          new Request('http://localhost/api/v1/auth/me', { headers: empTablet.authHeaders }),
         )
       ).status,
     ).toBe(200);
@@ -234,21 +280,21 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const logoutOthersRes = await sessionsOtherDelete(
       new Request('http://localhost/api/v1/auth/sessions', {
         method: 'DELETE',
-        headers: { cookie: empDesktop.cookie },
+        headers: empDesktop.authHeaders,
       }),
     );
     expect(logoutOthersRes.status).toBe(200);
     expect(
       (
         await meGet(
-          new Request('http://localhost/api/v1/auth/me', { headers: { cookie: empTablet.cookie } }),
+          new Request('http://localhost/api/v1/auth/me', { headers: empTablet.authHeaders }),
         )
       ).status,
     ).toBe(401);
     expect(
       (
         await meGet(
-          new Request('http://localhost/api/v1/auth/me', { headers: { cookie: empDesktop.cookie } }),
+          new Request('http://localhost/api/v1/auth/me', { headers: empDesktop.authHeaders }),
         )
       ).status,
     ).toBe(200);
@@ -257,7 +303,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const adminOnOwner = await userRevokePost(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}/revoke-sessions`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: admin.cookie },
+        headers: { 'content-type': 'application/json', ...admin.authHeaders },
         body: JSON.stringify({ reason: 'Privilege escalation test' }),
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
@@ -266,13 +312,13 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     expect(
       (
         await meGet(
-          new Request('http://localhost/api/v1/auth/me', { headers: { cookie: owner.cookie } }),
+          new Request('http://localhost/api/v1/auth/me', { headers: owner.authHeaders }),
         )
       ).status,
     ).toBe(200);
   });
 
-  it('rejects expired sessions even if token has not been manually revoked', async () => {
+  it('rejects expired and idle-timed-out sessions even if token has not been manually revoked', async () => {
     const emp = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password);
     expect(emp.status).toBe(200);
 
@@ -282,13 +328,30 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       false,
     );
     expect(sessions).toHaveLength(1);
+
+    // Idle timeout rejection (> 30 min idle)
     await container.repositories.identity.updateSession({
       ...sessions[0]!,
+      lastSeenAt: new Date(Date.now() - 31 * 60_000),
+    });
+    const afterIdle = await meGet(
+      new Request('http://localhost/api/v1/auth/me', { headers: emp.authHeaders }),
+    );
+    expect(afterIdle.status).toBe(401);
+
+    // Absolute expiry rejection
+    const emp2 = await apiLoginAs(DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password);
+    const sessions2 = await container.repositories.identity.listSessionsForUser(
+      DEMO_IDS.users.employee,
+      false,
+    );
+    await container.repositories.identity.updateSession({
+      ...sessions2[0]!,
       expiresAt: new Date(Date.now() - 10_000),
     });
 
     const afterExpiry = await meGet(
-      new Request('http://localhost/api/v1/auth/me', { headers: { cookie: emp.cookie } }),
+      new Request('http://localhost/api/v1/auth/me', { headers: emp2.authHeaders }),
     );
     expect(afterExpiry.status).toBe(401);
   });
@@ -300,12 +363,12 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
 
     // Admin accesses payroll runs cleanly; Employee is blocked via RBAC
     const adminPayrollRes = await payrollRunsGet(
-      new Request('http://localhost/api/v1/payroll/runs', { headers: { cookie: admin.cookie } }),
+      new Request('http://localhost/api/v1/payroll/runs', { headers: admin.authHeaders }),
     );
     expect(adminPayrollRes.status).toBe(200);
 
     const empPayrollRes = await payrollRunsGet(
-      new Request('http://localhost/api/v1/payroll/runs', { headers: { cookie: emp.cookie } }),
+      new Request('http://localhost/api/v1/payroll/runs', { headers: emp.authHeaders }),
     );
     expect(empPayrollRes.status).toBe(403);
     expect(empPayrollRes.headers.get('cache-control')).toContain('no-store');
@@ -314,7 +377,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const resetRes = await userResetPwPost(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}/reset-password`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: owner.cookie },
+        headers: { 'content-type': 'application/json', ...owner.authHeaders },
         body: JSON.stringify({
           mode: 'SET_PASSWORD',
           newPassword: 'CustomReset#2027!',
@@ -335,7 +398,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const blockedPunch = await attendancePunchPost(
       new Request('http://localhost/api/v1/attendance/punch', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: firstLogin.cookie },
+        headers: { 'content-type': 'application/json', ...firstLogin.authHeaders },
         body: JSON.stringify({ punchType: 'CHECK_IN' }),
       }),
     );
@@ -345,7 +408,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const changeRes = await pwChangePost(
       new Request('http://localhost/api/v1/auth/password/change', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: firstLogin.cookie },
+        headers: { 'content-type': 'application/json', ...firstLogin.authHeaders },
         body: JSON.stringify({
           currentPassword: 'CustomReset#2027!',
           newPassword: 'RahulPersonal#2028!',
@@ -354,6 +417,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       }),
     );
     expect(changeRes.status).toBe(200);
+    const changeJson = (await changeRes.json()) as { data: { tabToken: string } };
     const config = getRuntimeConfig();
     const rotatedCookie =
       changeRes.headers
@@ -365,16 +429,19 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     expect(
       (
         await meGet(
-          new Request('http://localhost/api/v1/auth/me', { headers: { cookie: firstLogin.cookie } }),
+          new Request('http://localhost/api/v1/auth/me', { headers: firstLogin.authHeaders }),
         )
       ).status,
     ).toBe(401);
 
-    const newCookieHeader = `${config.sessionCookieName}=${rotatedCookie}`;
+    const newAuthHeaders = {
+      cookie: `${config.sessionCookieName}=${rotatedCookie}`,
+      'x-bhawani-tab': changeJson.data.tabToken,
+    };
     const unlockedPunch = await attendancePunchPost(
       new Request('http://localhost/api/v1/attendance/punch', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: newCookieHeader },
+        headers: { 'content-type': 'application/json', ...newAuthHeaders },
         body: JSON.stringify({ punchType: 'CHECK_IN' }),
       }),
     );
@@ -385,7 +452,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const secondPunchSameDay = await attendancePunchPost(
       new Request('http://localhost/api/v1/attendance/punch', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: newCookieHeader },
+        headers: { 'content-type': 'application/json', ...newAuthHeaders },
         body: JSON.stringify({ punchType: 'CHECK_IN' }),
       }),
     );
@@ -410,7 +477,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const findUserByIdSpy = vi.spyOn(container.repositories.identity, 'findUserById');
 
     await meGet(
-      new Request('http://localhost/api/v1/auth/me', { headers: { cookie: owner.cookie } }),
+      new Request('http://localhost/api/v1/auth/me', { headers: owner.authHeaders }),
     );
     expect(findSessionWithUserSpy).toHaveBeenCalledTimes(1);
     expect(findSessionByIdSpy).toHaveBeenCalledTimes(0);
@@ -430,7 +497,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const createRunRes = await payrollRunsPost(
       new Request('http://localhost/api/v1/payroll/runs', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: owner.cookie },
+        headers: { 'content-type': 'application/json', ...owner.authHeaders },
         body: JSON.stringify({ year: 2027, month: 3 }),
       }),
     );
@@ -442,7 +509,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     const dupRunRes = await payrollRunsPost(
       new Request('http://localhost/api/v1/payroll/runs', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie: owner.cookie },
+        headers: { 'content-type': 'application/json', ...owner.authHeaders },
         body: JSON.stringify({ year: 2027, month: 3 }),
       }),
     );
@@ -471,7 +538,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
     expect(payslips.items.length).toBeGreaterThan(0);
     const pdfRes = await payslipPdfGet(
       new Request(`http://localhost/api/v1/payroll/payslips/${payslips.items[0]!.id}/pdf`, {
-        headers: { cookie: owner.cookie },
+        headers: owner.authHeaders,
       }),
       { params: Promise.resolve({ id: payslips.items[0]!.id }) },
     );
@@ -488,7 +555,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       const p1 = await salaryPaymentsPost(
         new Request('http://localhost/api/v1/payroll/payments', {
           method: 'POST',
-          headers: { 'content-type': 'application/json', cookie: owner.cookie },
+          headers: { 'content-type': 'application/json', ...owner.authHeaders },
           body: JSON.stringify({
             payrollEntryId: entryWithBalance.id,
             amountMinor: 1000,
@@ -500,7 +567,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
       const p2 = await salaryPaymentsPost(
         new Request('http://localhost/api/v1/payroll/payments', {
           method: 'POST',
-          headers: { 'content-type': 'application/json', cookie: owner.cookie },
+          headers: { 'content-type': 'application/json', ...owner.authHeaders },
           body: JSON.stringify({
             payrollEntryId: entryWithBalance.id,
             amountMinor: 1000,

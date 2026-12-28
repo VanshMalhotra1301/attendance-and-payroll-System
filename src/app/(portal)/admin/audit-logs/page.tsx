@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function AdminAuditLogsPage() {
   const data = await getAuditLogsPageData();
+  if (!data) return null;
 
   return (
     <AuditLogsExplorer

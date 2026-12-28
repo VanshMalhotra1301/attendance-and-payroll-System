@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function AdminUsersRolesPage() {
   const data = await getUsersRolesPageData();
+  if (!data) return null;
 
   return (
     <UsersRolesPanel

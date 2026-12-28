@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { CheckCircle2, UserCheck } from 'lucide-react';
 import type { ActorSessionDto, InvitePreviewDto } from '@shared/contracts';
+import { setStoredTabToken } from '@/lib/tab-session';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@components/ui/card';
@@ -80,7 +81,7 @@ export function AcceptInviteForm({ initialToken = '' }: { initialToken?: string 
         }),
       });
       const json = (await res.json()) as {
-        data?: { actor: ActorSessionDto };
+        data?: { actor: ActorSessionDto; tabToken?: string };
         error?: { message: string };
       };
       if (!res.ok || !json.data) {
@@ -90,6 +91,9 @@ export function AcceptInviteForm({ initialToken = '' }: { initialToken?: string 
         return;
       }
 
+      if (json.data.tabToken) {
+        setStoredTabToken(json.data.tabToken);
+      }
       toast({
         title: 'Account Activated',
         description: `Linked to ${json.data.actor.organisationName}.`,

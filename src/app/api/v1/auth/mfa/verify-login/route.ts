@@ -31,8 +31,14 @@ export async function POST(request: Request) {
       requestId,
     });
 
-    const response = okResponse({ actor: result.actor }, requestId, 200, undefined, rateHeaders);
-    setSessionCookie(response, result.signedToken, result.expiresAt, config);
+    const response = okResponse(
+      { actor: result.actor, tabToken: result.tabToken },
+      requestId,
+      200,
+      undefined,
+      rateHeaders,
+    );
+    setSessionCookie(response, result.signedToken, config);
     return response;
   } catch (error) {
     return errorResponse(error, requestId);

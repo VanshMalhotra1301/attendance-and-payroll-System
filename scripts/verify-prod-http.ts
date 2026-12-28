@@ -89,9 +89,9 @@ async function main() {
     });
     const loginJson = (await loginRes.json()) as {
       ok?: boolean;
-      data?: { actor?: { role?: string; organisationName?: string } };
+      data?: { actor?: { role?: string; organisationName?: string }; tabToken?: string };
     };
-    if (loginRes.status !== 200 || !loginJson.ok) {
+    if (loginRes.status !== 200 || !loginJson.ok || !loginJson.data?.tabToken) {
       throw new Error(`Live Supabase login failed: ${JSON.stringify(loginJson)}`);
     }
 
@@ -100,12 +100,27 @@ async function main() {
     if (!match) {
       throw new Error(`Missing __Host-ap_session cookie in production response: ${setCookie}`);
     }
+    if (setCookie.includes('Max-Age=') || setCookie.includes('Expires=')) {
+      throw new Error(`Expected session-only cookie without Max-Age/Expires, got: ${setCookie}`);
+    }
     const cookie = match[1]!;
+    const tabToken = loginJson.data.tabToken;
 
+    // Verify cookie WITHOUT matching tab token header is rejected (401) on protected API
+    const missingTabApiRes = await fetch(`${baseUrl}/api/v1/employees`, {
+      headers: { Cookie: cookie },
+    });
+    if (missingTabApiRes.status !== 401) {
+      throw new Error(
+        `Expected 401 when cookie lacks x-bhawani-tab header, got ${missingTabApiRes.status}`,
+      );
+    }
+
+    const authHeaders = { Cookie: cookie, 'x-bhawani-tab': tabToken };
     const [empRes, analyticsRes, runsRes] = await Promise.all([
-      fetch(`${baseUrl}/api/v1/employees`, { headers: { Cookie: cookie } }),
-      fetch(`${baseUrl}/api/v1/analytics`, { headers: { Cookie: cookie } }),
-      fetch(`${baseUrl}/api/v1/payroll/runs`, { headers: { Cookie: cookie } }),
+      fetch(`${baseUrl}/api/v1/employees`, { headers: authHeaders }),
+      fetch(`${baseUrl}/api/v1/analytics`, { headers: authHeaders }),
+      fetch(`${baseUrl}/api/v1/payroll/runs`, { headers: authHeaders }),
     ]);
 
     const empJson = (await empRes.json()) as { data?: unknown[] | { items?: unknown[] } };
@@ -127,7 +142,7 @@ async function main() {
 
     const logoutRes = await fetch(`${baseUrl}/api/v1/auth/logout`, {
       method: 'POST',
-      headers: { Cookie: cookie },
+      headers: authHeaders,
     });
     if (logoutRes.status !== 200) {
       throw new Error(`Logout failed with status ${logoutRes.status}`);

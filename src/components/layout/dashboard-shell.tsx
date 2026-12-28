@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ActorSessionDto } from '@shared/contracts';
+import { clearStoredTabToken } from '@/lib/tab-session';
 import { cn } from '@/lib/utils';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
@@ -99,6 +100,7 @@ export function DashboardShell({
         cache: 'no-store',
       });
     } finally {
+      clearStoredTabToken();
       window.location.assign('/login');
     }
   }

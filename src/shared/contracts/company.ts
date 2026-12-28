@@ -40,8 +40,8 @@ export const UpdateOrganisationSettingsSchema = z.object({
   payslipPrefix: z.string().trim().min(1).max(16).optional(),
   maxFailedLoginAttempts: z.coerce.number().int().min(3).max(20).optional(),
   lockoutDurationMinutes: z.coerce.number().int().min(1).max(1440).optional(),
-  sessionMaxAgeMinutes: z.coerce.number().int().min(30).max(43200).optional(),
-  rememberMeDays: z.coerce.number().int().min(1).max(90).optional(),
+  sessionMaxAgeMinutes: z.coerce.number().int().min(15).max(1440).optional(),
+  sessionIdleTimeoutMinutes: z.coerce.number().int().min(5).max(480).optional(),
   minPasswordLength: z.coerce.number().int().min(8).max(32).optional(),
   enforcePasswordReuseCount: z.coerce.number().int().min(0).max(10).optional(),
   requireMfaForOwner: z.boolean().optional(),
@@ -111,6 +111,7 @@ export interface OrganisationSettingsDto {
   maxFailedLoginAttempts: number;
   lockoutDurationMinutes: number;
   sessionMaxAgeMinutes: number;
+  sessionIdleTimeoutMinutes: number;
   rememberMeDays: number;
   minPasswordLength: number;
   enforcePasswordReuseCount: number;

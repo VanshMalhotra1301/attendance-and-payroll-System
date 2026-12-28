@@ -12,6 +12,7 @@ export default async function AccountSecurityPage({
     searchParams,
     getAccountSecurityPageData(),
   ]);
+  if (!data) return null;
 
   return (
     <AccountSecurityPortal

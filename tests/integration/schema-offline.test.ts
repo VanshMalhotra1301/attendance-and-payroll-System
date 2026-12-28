@@ -27,6 +27,10 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     path.join(root, 'prisma/migrations/0007_detach_activity_log_user_fk_for_delete/migration.sql'),
     'utf8',
   );
+  const migration0008 = fs.readFileSync(
+    path.join(root, 'prisma/migrations/0008_tab_session_idle_timeout/migration.sql'),
+    'utf8',
+  );
 
   it('includes single-organisation models, strictly 3-role enum, fixed-30 payroll decimals & removes shifts cleanly', () => {
     const requiredModels = [
@@ -85,6 +89,8 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     expect(migration0006).toContain(`SET "role" = 'ADMIN'`);
     expect(migration0006).toContain(`CREATE TYPE "OrgRole_new" AS ENUM ('OWNER', 'ADMIN', 'EMPLOYEE')`);
     expect(migration0007).toContain('DROP CONSTRAINT IF EXISTS "activity_logs_actorUserId_fkey"');
+    expect(migration0008).toContain('sessionIdleTimeoutMinutes');
+    expect(schemaText).toContain('sessionIdleTimeoutMinutes');
     expect(schemaText).not.toContain('@relation("ActivityActor"');
     expect(schemaText).toContain('enum DocumentCategory {');
     expect(schemaText).toContain('enum ExitType {');

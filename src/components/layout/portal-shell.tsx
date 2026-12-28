@@ -15,6 +15,7 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import type { ActorSessionDto } from '@shared/contracts';
 import { hasAnyPermission, hasPermission } from '@shared/kernel';
 import { isManagementRole } from '@shared/security/permissions';
+import { clearStoredTabToken, getStoredTabToken } from '@/lib/tab-session';
 import { DashboardShell, type SidebarNavItem } from './dashboard-shell';
 
 interface HeaderOverrideState {
@@ -127,6 +128,62 @@ export function PortalShell({
       setClientEmployeeTab(null);
     }
   }, [locationKey, pathname]);
+
+  // Enforce strict tab-bound session lifecycle:
+  // 1. If sessionStorage lacks this tab's token (fresh/duplicate tab), reject immediately.
+  // 2. On tab close (pagehide), emit best-effort sendBeacon revocation for this tab's server session only.
+  // 3. On bfcache restore (pageshow.persisted), re-verify active tab session with server.
+  useEffect(() => {
+    const verifyTabStillValid = async () => {
+      const tabToken = getStoredTabToken();
+      if (!tabToken) {
+        window.location.replace('/login');
+        return;
+      }
+      try {
+        const res = await fetch('/api/v1/auth/me', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (res.status === 401) {
+          clearStoredTabToken();
+          window.location.replace('/login');
+        }
+      } catch {
+        // Ignore transient offline hiccup
+      }
+    };
+
+    if (!getStoredTabToken()) {
+      window.location.replace('/login');
+      return;
+    }
+
+    const handlePageHide = () => {
+      const tabToken = getStoredTabToken();
+      if (!tabToken) return;
+      const payload = new Blob([JSON.stringify({ tabToken })], {
+        type: 'application/json',
+      });
+      if (typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon('/api/v1/auth/tab-close', payload);
+      }
+    };
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        void verifyTabStillValid();
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, []);
 
   // Safety clear in case navigation completes without location change (e.g. blocked redirect)
   useEffect(() => {

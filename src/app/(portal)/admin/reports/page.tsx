@@ -5,6 +5,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function AdminReportsPage() {
   const data = await getAdminReportsPageData();
+  if (!data) return null;
 
   return (
     <ReportsExplorer

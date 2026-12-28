@@ -30,7 +30,6 @@ async function apiLogin(
   email: string,
   password: string,
   ip = '10.20.30.40',
-  rememberMe = false,
 ) {
   const config = getRuntimeConfig();
   const res = await loginPost(
@@ -41,13 +40,14 @@ async function apiLogin(
         'x-real-ip': ip,
         'user-agent': 'Mozilla/5.0 (Windows NT 10.0) Edg/126.0',
       },
-      body: JSON.stringify({ email, password, rememberMe }),
+      body: JSON.stringify({ email, password }),
     }),
   );
   const json = (await res.json()) as {
     ok: boolean;
     data?: {
       actor?: { userId: string; role: string; mustChangePassword: boolean };
+      tabToken?: string;
       mfaRequired?: boolean;
       mfaChallengeToken?: string;
     };
@@ -55,10 +55,17 @@ async function apiLogin(
   };
   const setCookie = res.headers.get('set-cookie') ?? '';
   const match = setCookie.match(new RegExp(`${config.sessionCookieName}=([^;]+)`));
+  const cookie = match?.[1] ? `${config.sessionCookieName}=${match[1]}` : '';
+  const tabToken = json.data?.tabToken ?? '';
+  const headers: Record<string, string> = cookie
+    ? { cookie, ...(tabToken ? { 'x-bhawani-tab': tabToken } : {}) }
+    : {};
   return {
     status: res.status,
     json,
-    cookie: match?.[1] ? `${config.sessionCookieName}=${match[1]}` : '',
+    cookie,
+    tabToken,
+    headers,
   };
 }
 
@@ -115,7 +122,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     // 1. Admin CANNOT access Owner record, promote self to OWNER, or create OWNER
     const ownerDetailBlocked = await userDetailGet(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}`, {
-        headers: { cookie: admin.cookie },
+        headers: admin.headers,
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
     );
@@ -124,7 +131,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const adminCreateOwnerBlocked = await usersPost(
       new Request('http://localhost/api/v1/users', {
         method: 'POST',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           email: 'newowner@bhawaniauto.local',
           fullName: 'Fake Owner',
@@ -138,7 +145,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const adminPromoteSelfBlocked = await userPatch(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.admin}`, {
         method: 'PATCH',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ role: 'OWNER' }),
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.admin }) },
@@ -150,7 +157,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const selfSuspendBlocked = await userPatch(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}`, {
         method: 'PATCH',
-        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        headers: { ...owner.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ status: 'SUSPENDED' }),
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
@@ -161,7 +168,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const empCreateRes = await employeesPost(
       new Request('http://localhost/api/v1/employees', {
         method: 'POST',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           employeeCode: 'BAP-205',
           firstName: 'Karan',
@@ -203,17 +210,32 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     // First-login guard blocks business APIs until password changed
     const blockedPortalApi = await employeesGet(
       new Request('http://localhost/api/v1/employees', {
-        headers: { cookie: karanFirstLogin.cookie },
+        headers: karanFirstLogin.headers,
       }),
     );
     expect(blockedPortalApi.status).toBe(403);
 
-    // Employee updates password -> other devices revoked & rotated cookie continues cleanly
+    // Missing or mismatched tab header rejects cookie even when cookie is otherwise valid
+    const missingTabHeader = await meGet(
+      new Request('http://localhost/api/v1/auth/me', {
+        headers: { cookie: owner.cookie },
+      }),
+    );
+    expect(missingTabHeader.status).toBe(401);
+
+    const wrongTabHeader = await meGet(
+      new Request('http://localhost/api/v1/auth/me', {
+        headers: { cookie: owner.cookie, 'x-bhawani-tab': 'wrong-tab-token' },
+      }),
+    );
+    expect(wrongTabHeader.status).toBe(401);
+
+    // Employee updates password -> other devices revoked & rotated cookie/tabToken continues cleanly
     const secondDeviceLogin = await apiLogin('karan.malhotra@bhawaniauto.local', tempPw, '10.1.1.6');
     const pwChangeRes = await pwChangePost(
       new Request('http://localhost/api/v1/auth/password/change', {
         method: 'POST',
-        headers: { cookie: karanFirstLogin.cookie, 'content-type': 'application/json' },
+        headers: { ...karanFirstLogin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           currentPassword: tempPw,
           newPassword: 'KaranPersonal#2026!',
@@ -222,16 +244,22 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
       }),
     );
     expect(pwChangeRes.status).toBe(200);
+    const pwChangeJson = (await pwChangeRes.json()) as { data: { tabToken: string } };
     const rotatedCookieMatch = (pwChangeRes.headers.get('set-cookie') ?? '').match(
       /(ap_session=[^;]+)/,
     );
     const rotatedCookie = rotatedCookieMatch?.[1] ?? '';
     expect(rotatedCookie).toBeTruthy();
+    expect(pwChangeJson.data.tabToken).toBeTruthy();
+    const rotatedHeaders = {
+      cookie: rotatedCookie,
+      'x-bhawani-tab': pwChangeJson.data.tabToken,
+    };
 
     // Old device session is revoked (401)
     const staleDeviceCall = await meGet(
       new Request('http://localhost/api/v1/auth/me', {
-        headers: { cookie: secondDeviceLogin.cookie },
+        headers: secondDeviceLogin.headers,
       }),
     );
     expect(staleDeviceCall.status).toBe(401);
@@ -239,7 +267,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     // Rotated session works & portal APIs unlocked cleanly
     const unlockedEmpApi = await employeesGet(
       new Request('http://localhost/api/v1/employees', {
-        headers: { cookie: rotatedCookie },
+        headers: rotatedHeaders,
       }),
     );
     expect(unlockedEmpApi.status).toBe(200);
@@ -248,7 +276,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const reuseRes = await pwChangePost(
       new Request('http://localhost/api/v1/auth/password/change', {
         method: 'POST',
-        headers: { cookie: rotatedCookie, 'content-type': 'application/json' },
+        headers: { ...rotatedHeaders, 'content-type': 'application/json' },
         body: JSON.stringify({
           currentPassword: 'KaranPersonal#2026!',
           newPassword: tempPw,
@@ -278,7 +306,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const unlockRes = await userUnlockPost(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}/unlock`, {
         method: 'POST',
-        headers: { cookie: admin.cookie },
+        headers: admin.headers,
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.employee }) },
     );
@@ -291,7 +319,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const revokeRes = await userRevokePost(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}/revoke-sessions`, {
         method: 'POST',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ reason: 'Security review' }),
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.employee }) },
@@ -300,7 +328,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
 
     const revokedCheck = await meGet(
       new Request('http://localhost/api/v1/auth/me', {
-        headers: { cookie: rahulAfterUnlock.cookie },
+        headers: rahulAfterUnlock.headers,
       }),
     );
     expect(revokedCheck.status).toBe(401);
@@ -309,7 +337,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const adminResetRes = await userResetPwPost(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.employee}/reset-password`, {
         method: 'POST',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           mode: 'GENERATE_TEMP',
           requirePasswordChange: false,
@@ -333,7 +361,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     // Admin views non-Owner auth activity (does not see Owner)
     const activityRes = await authActivityGet(
       new Request('http://localhost/api/v1/auth/activity', {
-        headers: { cookie: admin.cookie },
+        headers: admin.headers,
       }),
     );
     expect(activityRes.status).toBe(200);
@@ -347,7 +375,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const profRes = await mePatch(
       new Request('http://localhost/api/v1/auth/me', {
         method: 'PATCH',
-        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        headers: { ...owner.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           fullName: 'Vikram A. Bhawani',
           phone: '+91-9811000009',
@@ -358,11 +386,11 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     );
     expect(profRes.status).toBe(200);
 
-    // Second session created -> list and revoke other device
-    const ownerDevice2 = await apiLogin('owner@bhawaniauto.local', 'Owner#2026!', '10.8.8.8', true);
+    // Second tab session created -> list and revoke other tab/device
+    const ownerDevice2 = await apiLogin('owner@bhawaniauto.local', 'Owner#2026!', '10.8.8.8');
     const sessListRes = await sessionsGet(
       new Request('http://localhost/api/v1/auth/sessions', {
-        headers: { cookie: ownerDevice2.cookie },
+        headers: ownerDevice2.headers,
       }),
     );
     const sessJson = (await sessListRes.json()) as { data: Array<{ id: string; isCurrent: boolean }> };
@@ -371,13 +399,13 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const revokeOthers = await sessionsOtherDelete(
       new Request('http://localhost/api/v1/auth/sessions', {
         method: 'DELETE',
-        headers: { cookie: ownerDevice2.cookie },
+        headers: ownerDevice2.headers,
       }),
     );
     expect(revokeOthers.status).toBe(200);
 
     const oldOwnerCheck = await meGet(
-      new Request('http://localhost/api/v1/auth/me', { headers: { cookie: owner.cookie } }),
+      new Request('http://localhost/api/v1/auth/me', { headers: owner.headers }),
     );
     expect(oldOwnerCheck.status).toBe(401);
 
@@ -385,7 +413,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const beginMfa = await mfaPost(
       new Request('http://localhost/api/v1/auth/mfa', {
         method: 'POST',
-        headers: { cookie: ownerDevice2.cookie, 'content-type': 'application/json' },
+        headers: { ...ownerDevice2.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ action: 'BEGIN' }),
       }),
     );
@@ -402,7 +430,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const confirmMfa = await mfaPost(
       new Request('http://localhost/api/v1/auth/mfa', {
         method: 'POST',
-        headers: { cookie: ownerDevice2.cookie, 'content-type': 'application/json' },
+        headers: { ...ownerDevice2.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ action: 'CONFIRM', code: validCode }),
       }),
     );
@@ -437,7 +465,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const disableRes = await mfaDelete(
       new Request('http://localhost/api/v1/auth/mfa', {
         method: 'DELETE',
-        headers: { cookie: ownerDevice2.cookie, 'content-type': 'application/json' },
+        headers: { ...ownerDevice2.headers, 'content-type': 'application/json' },
         body: JSON.stringify({ currentPassword: 'Owner#2026!' }),
       }),
     );
@@ -445,7 +473,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const mfaStatusAfter = await (
       await mfaGet(
         new Request('http://localhost/api/v1/auth/mfa', {
-          headers: { cookie: ownerDevice2.cookie },
+          headers: ownerDevice2.headers,
         }),
       )
     ).json();
@@ -500,7 +528,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const userRes = await usersPost(
       new Request('http://localhost/api/v1/users', {
         method: 'POST',
-        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        headers: { ...owner.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           email: 'custom.admin@bhawaniauto.local',
           fullName: 'Custom Password Admin',
@@ -526,7 +554,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const logoutRes = await logoutPost(
       new Request('http://localhost/api/v1/auth/logout', {
         method: 'POST',
-        headers: { cookie: customUserLogin.cookie },
+        headers: customUserLogin.headers,
       }),
     );
     expect(logoutRes.status).toBe(200);
@@ -537,7 +565,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     // Revoked session is rejected on /api/v1/auth/me
     const postLogoutMe = await meGet(
       new Request('http://localhost/api/v1/auth/me', {
-        headers: { cookie: customUserLogin.cookie },
+        headers: customUserLogin.headers,
       }),
     );
     expect(postLogoutMe.status).toBe(401);
@@ -546,7 +574,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const empRes = await employeesPost(
       new Request('http://localhost/api/v1/employees', {
         method: 'POST',
-        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        headers: { ...owner.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           employeeCode: 'BAP-310',
           firstName: 'Custom',
@@ -585,7 +613,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const createDispAdminRes = await usersPost(
       new Request('http://localhost/api/v1/users', {
         method: 'POST',
-        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        headers: { ...owner.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           email: 'disp.admin@bhawaniauto.local',
           fullName: 'Disposable Admin',
@@ -603,7 +631,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const createDispEmpRes = await usersPost(
       new Request('http://localhost/api/v1/users', {
         method: 'POST',
-        headers: { cookie: admin.cookie, 'content-type': 'application/json' },
+        headers: { ...admin.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           email: 'disp.emp@bhawaniauto.local',
           fullName: 'Disposable Employee',
@@ -626,7 +654,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const linkedEmpRes = await employeesPost(
       new Request('http://localhost/api/v1/employees', {
         method: 'POST',
-        headers: { cookie: owner.cookie, 'content-type': 'application/json' },
+        headers: { ...owner.headers, 'content-type': 'application/json' },
         body: JSON.stringify({
           employeeCode: 'BAP-311',
           firstName: 'Preserved',
@@ -656,7 +684,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const empDeleteAttempt = await userDelete(
       new Request(`http://localhost/api/v1/users/${dispEmpId}`, {
         method: 'DELETE',
-        headers: { cookie: employee.cookie },
+        headers: employee.headers,
       }),
       { params: Promise.resolve({ id: dispEmpId }) },
     );
@@ -666,7 +694,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const adminDeleteOwner = await userDelete(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}`, {
         method: 'DELETE',
-        headers: { cookie: admin.cookie },
+        headers: admin.headers,
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
     );
@@ -676,7 +704,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const adminSelfDelete = await userDelete(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.admin}`, {
         method: 'DELETE',
-        headers: { cookie: admin.cookie },
+        headers: admin.headers,
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.admin }) },
     );
@@ -685,7 +713,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const ownerSelfDelete = await userDelete(
       new Request(`http://localhost/api/v1/users/${DEMO_IDS.users.owner}`, {
         method: 'DELETE',
-        headers: { cookie: owner.cookie },
+        headers: owner.headers,
       }),
       { params: Promise.resolve({ id: DEMO_IDS.users.owner }) },
     );
@@ -695,7 +723,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const notFoundDelete = await userDelete(
       new Request('http://localhost/api/v1/users/invalid-uuid', {
         method: 'DELETE',
-        headers: { cookie: owner.cookie },
+        headers: owner.headers,
       }),
       { params: Promise.resolve({ id: 'invalid-uuid' }) },
     );
@@ -705,7 +733,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const adminDeleteEmp = await userDelete(
       new Request(`http://localhost/api/v1/users/${dispEmpId}`, {
         method: 'DELETE',
-        headers: { cookie: admin.cookie },
+        headers: admin.headers,
       }),
       { params: Promise.resolve({ id: dispEmpId }) },
     );
@@ -721,7 +749,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     // Deleted user's active session is immediately rejected and login fails
     const deletedSessionMe = await meGet(
       new Request('http://localhost/api/v1/auth/me', {
-        headers: { cookie: dispEmpLogin.cookie },
+        headers: dispEmpLogin.headers,
       }),
     );
     expect(deletedSessionMe.status).toBe(401);
@@ -731,7 +759,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
 
     const detailAfterDelete = await userDetailGet(
       new Request(`http://localhost/api/v1/users/${dispEmpId}`, {
-        headers: { cookie: owner.cookie },
+        headers: owner.headers,
       }),
       { params: Promise.resolve({ id: dispEmpId }) },
     );
@@ -741,7 +769,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const ownerDeleteAdmin = await userDelete(
       new Request(`http://localhost/api/v1/users/${dispAdminId}`, {
         method: 'DELETE',
-        headers: { cookie: owner.cookie },
+        headers: owner.headers,
       }),
       { params: Promise.resolve({ id: dispAdminId }) },
     );
@@ -750,7 +778,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     const ownerDeleteLinked = await userDelete(
       new Request(`http://localhost/api/v1/users/${linkedUserId}`, {
         method: 'DELETE',
-        headers: { cookie: owner.cookie },
+        headers: owner.headers,
       }),
       { params: Promise.resolve({ id: linkedUserId }) },
     );
@@ -758,7 +786,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
 
     // Users list no longer contains any of the deleted accounts
     const usersListRes = await usersGet(
-      new Request('http://localhost/api/v1/users', { headers: { cookie: owner.cookie } }),
+      new Request('http://localhost/api/v1/users', { headers: owner.headers }),
     );
     expect(usersListRes.status).toBe(200);
     const usersListJson = (await usersListRes.json()) as { data: Array<{ id: string }> };
@@ -770,7 +798,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     // Historical employee record BAP-311 remains preserved
     const empsAfterRes = await employeesGet(
       new Request('http://localhost/api/v1/employees?search=BAP-311', {
-        headers: { cookie: owner.cookie },
+        headers: owner.headers,
       }),
     );
     expect(empsAfterRes.status).toBe(200);
@@ -782,7 +810,7 @@ describe('Complete Authentication, RBAC, Lockout, Sessions, MFA & Password Secur
     // Append-only audit logs retain deleted actor's historical events AND log USER_ACCOUNT_DELETED
     const activityRes = await authActivityGet(
       new Request('http://localhost/api/v1/auth/activity', {
-        headers: { cookie: owner.cookie },
+        headers: owner.headers,
       }),
     );
     expect(activityRes.status).toBe(200);

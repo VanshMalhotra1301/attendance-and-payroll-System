@@ -50,6 +50,7 @@ async function main() {
           maxFailedLoginAttempts: s.maxFailedLoginAttempts,
           lockoutDurationMinutes: s.lockoutDurationMinutes,
           sessionMaxAgeMinutes: s.sessionMaxAgeMinutes,
+          sessionIdleTimeoutMinutes: s.sessionIdleTimeoutMinutes,
           rememberMeDays: s.rememberMeDays,
           minPasswordLength: s.minPasswordLength,
           enforcePasswordReuseCount: s.enforcePasswordReuseCount,

@@ -11,6 +11,7 @@ export default async function AdminSpecificReportPage({
 }) {
   const { reportType } = await params;
   const data = await getAdminReportsPageData(reportType);
+  if (!data) return null;
 
   return (
     <>

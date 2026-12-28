@@ -71,6 +71,7 @@ describe('Session Security Configuration & Middleware Env Validation', () => {
         sub: 'user_prod_1',
         role: 'OWNER',
         ver: 1,
+        tid: 'tab_hash_prod_1',
         iat: now,
         exp: now + 3600,
       },
@@ -128,9 +129,13 @@ describe('Session Security Configuration & Middleware Env Validation', () => {
 
     const cfg = getSessionSecurityConfig();
     const res = NextResponse.json({ ok: true });
-    setSessionCookie(res, 'tok', new Date(Date.now() + 60_000), cfg);
-    expect(res.headers.get('set-cookie')).toContain('__Host-ap_session=tok');
-    expect(res.headers.get('set-cookie')).toContain('Secure');
+    setSessionCookie(res, 'tok', cfg);
+    const setCookieHeader = res.headers.get('set-cookie') ?? '';
+    expect(setCookieHeader).toContain('__Host-ap_session=tok');
+    expect(setCookieHeader).toContain('Secure');
+    expect(setCookieHeader).toContain('HttpOnly');
+    expect(setCookieHeader).not.toContain('Max-Age=');
+    expect(setCookieHeader).not.toContain('Expires=');
 
     const logoutRes = NextResponse.json({ ok: true });
     clearSessionCookie(logoutRes, cfg);
@@ -142,7 +147,15 @@ describe('Session Security Configuration & Middleware Env Validation', () => {
 
     const now = Math.floor(Date.now() / 1000);
     const token = await signSessionToken(
-      { sid: 'revoked_sid', sub: 'u1', role: 'OWNER', ver: 1, iat: now, exp: now + 3600 },
+      {
+        sid: 'revoked_sid',
+        sub: 'u1',
+        role: 'OWNER',
+        ver: 1,
+        tid: 'tab_hash_revoked_1',
+        iat: now,
+        exp: now + 3600,
+      },
       prodSecret,
     );
     // /login does not blindly bounce based on JWT alone (prevents loop when DB session is revoked)

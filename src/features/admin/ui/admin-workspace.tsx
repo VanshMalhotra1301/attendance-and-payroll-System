@@ -51,6 +51,7 @@ import {
   type OrgRole,
 } from '@shared/security/permissions';
 import { PasswordInput } from '@features/auth/ui/password-field';
+import { downloadAuthenticatedFile } from '@/lib/tab-session';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
@@ -1595,11 +1596,25 @@ export function AdminWorkspace(props: AdminWorkspaceProps) {
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
-                    <Button asChild variant="outline" size="sm" className="gap-1.5">
-                      <a href="/api/v1/backups/export" download>
-                        <DatabaseBackup className="h-3.5 w-3.5" />
-                        Download Read-Only JSON Backup
-                      </a>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5"
+                      onClick={() =>
+                        void downloadAuthenticatedFile(
+                          '/api/v1/backups/export',
+                          'bhawani-auto-parts-backup.json',
+                        ).catch((err) =>
+                          toast({
+                            title: 'Backup export failed',
+                            description: err instanceof Error ? err.message : undefined,
+                            variant: 'error',
+                          }),
+                        )
+                      }
+                    >
+                      <DatabaseBackup className="h-3.5 w-3.5" />
+                      Download Read-Only JSON Backup
                     </Button>
                   </CardContent>
                 </Card>

@@ -170,7 +170,6 @@ export class CryptoTotpService {
 
   signChallengeToken(payload: {
     userId: string;
-    rememberMe: boolean;
     ver: number;
     exp: number;
   }): string {
@@ -184,7 +183,7 @@ export class CryptoTotpService {
   verifyChallengeToken(
     token: string,
     nowEpochSeconds = Math.floor(Date.now() / 1000),
-  ): { userId: string; rememberMe: boolean; ver: number } | null {
+  ): { userId: string; ver: number } | null {
     const parts = token.split('.');
     if (parts.length !== 2) return null;
     const [encoded, sig] = parts;
@@ -200,7 +199,6 @@ export class CryptoTotpService {
     try {
       const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
         userId?: string;
-        rememberMe?: boolean;
         ver?: number;
         exp?: number;
       };
@@ -214,7 +212,6 @@ export class CryptoTotpService {
       }
       return {
         userId: parsed.userId,
-        rememberMe: Boolean(parsed.rememberMe),
         ver: parsed.ver,
       };
     } catch {

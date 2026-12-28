@@ -148,7 +148,7 @@ export function UsersRolesPanel({
   const [maxFailed, setMaxFailed] = useState(String(organisationSettings.maxFailedLoginAttempts));
   const [lockoutMins, setLockoutMins] = useState(String(organisationSettings.lockoutDurationMinutes));
   const [sessionMins, setSessionMins] = useState(String(organisationSettings.sessionMaxAgeMinutes));
-  const [rememberDays, setRememberDays] = useState(String(organisationSettings.rememberMeDays));
+  const [idleMins, setIdleMins] = useState(String(organisationSettings.sessionIdleTimeoutMinutes));
   const [minPwLen, setMinPwLen] = useState(String(organisationSettings.minPasswordLength));
   const [reuseCount, setReuseCount] = useState(String(organisationSettings.enforcePasswordReuseCount));
   const [savingPolicy, setSavingPolicy] = useState(false);
@@ -530,7 +530,7 @@ export function UsersRolesPanel({
           maxFailedLoginAttempts: Number(maxFailed),
           lockoutDurationMinutes: Number(lockoutMins),
           sessionMaxAgeMinutes: Number(sessionMins),
-          rememberMeDays: Number(rememberDays),
+          sessionIdleTimeoutMinutes: Number(idleMins),
           minPasswordLength: Number(minPwLen),
           enforcePasswordReuseCount: Number(reuseCount),
         }),
@@ -1012,12 +1012,12 @@ export function UsersRolesPanel({
                     <Input id="pol-lockmins" type="number" min={1} max={1440} value={lockoutMins} onChange={(e) => setLockoutMins(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="pol-sessmins">Standard Session Timeout (Minutes)</Label>
-                    <Input id="pol-sessmins" type="number" min={30} max={43200} value={sessionMins} onChange={(e) => setSessionMins(e.target.value)} />
+                    <Label htmlFor="pol-sessmins">Max Session Expiration (Minutes)</Label>
+                    <Input id="pol-sessmins" type="number" min={15} max={1440} value={sessionMins} onChange={(e) => setSessionMins(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="pol-remdays">Remember Me Session Days</Label>
-                    <Input id="pol-remdays" type="number" min={1} max={90} value={rememberDays} onChange={(e) => setRememberDays(e.target.value)} />
+                    <Label htmlFor="pol-idlemins">Session Idle Timeout (Minutes)</Label>
+                    <Input id="pol-idlemins" type="number" min={5} max={480} value={idleMins} onChange={(e) => setIdleMins(e.target.value)} />
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="pol-minpw">Minimum Password Length</Label>
@@ -1290,11 +1290,6 @@ export function UsersRolesPanel({
                           <Badge variant="secondary" className="text-[10px]">
                             {s.browserName}
                           </Badge>
-                          {s.rememberMe && (
-                            <Badge variant="outline" className="text-[10px]">
-                              Remembered
-                            </Badge>
-                          )}
                         </div>
                         <div className="text-[11px] text-muted-foreground">
                           IP: {s.ipAddress ?? '—'} · Signed in:{' '}

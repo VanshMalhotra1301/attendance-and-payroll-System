@@ -20,6 +20,7 @@ import { Input } from '@components/ui/input';
 import { Label } from '@components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@components/ui/table';
 import { useToast } from '@components/ui/toast';
+import { downloadAuthenticatedFile } from '@/lib/tab-session';
 import {
   PayslipViewerDialog,
   formatMoneyMinorClient,
@@ -176,11 +177,25 @@ export function EmployeePayrollPortal(props: EmployeePayrollPortalProps) {
                         <Eye className="h-3.5 w-3.5" />
                         View
                       </Button>
-                      <Button size="sm" variant="outline" asChild className="h-7 px-2 gap-1">
-                        <a href={`/api/v1/payroll/payslips/${slip.id}/pdf`} download>
-                          <FileDown className="h-3.5 w-3.5" />
-                          PDF
-                        </a>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 gap-1"
+                        onClick={() =>
+                          void downloadAuthenticatedFile(
+                            `/api/v1/payroll/payslips/${slip.id}/pdf`,
+                            `${slip.payslipNumber}.pdf`,
+                          ).catch((err) =>
+                            toast({
+                              title: 'PDF download failed',
+                              description: err instanceof Error ? err.message : undefined,
+                              variant: 'error',
+                            }),
+                          )
+                        }
+                      >
+                        <FileDown className="h-3.5 w-3.5" />
+                        PDF
                       </Button>
                     </div>
                   </TableCell>

@@ -5,6 +5,7 @@ export interface SessionTokenClaims {
   readonly sub: string;
   readonly role: OrgRole;
   readonly ver: number;
+  readonly tid: string;
   readonly iat: number;
   readonly exp: number;
 }
@@ -77,7 +78,13 @@ export async function verifySessionToken(
     if (!valid) return null;
 
     const decoded = JSON.parse(new TextDecoder().decode(fromBase64Url(payload))) as SessionTokenClaims;
-    if (!decoded || typeof decoded.sid !== 'string' || typeof decoded.exp !== 'number') {
+    if (
+      !decoded ||
+      typeof decoded.sid !== 'string' ||
+      typeof decoded.tid !== 'string' ||
+      decoded.tid.length === 0 ||
+      typeof decoded.exp !== 'number'
+    ) {
       return null;
     }
     if (decoded.exp <= nowEpochSeconds) {

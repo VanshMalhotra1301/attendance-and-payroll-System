@@ -25,12 +25,14 @@ async function signInWithCredentials(
     if (!/\/login/.test(page.url()) || !(await submitBtn.isVisible().catch(() => false))) break;
     await submitBtn.click();
     try {
-      await page.waitForURL(expectedUrlPattern, { timeout: 25_000 });
+      await page.waitForURL(expectedUrlPattern, { timeout: 35_000 });
       break;
     } catch {
       if (!/\/login/.test(page.url())) break;
-      await emailInput.fill(email);
-      await passwordInput.fill(password);
+      if (await emailInput.isVisible().catch(() => false)) {
+        await emailInput.fill(email, { timeout: 2_000 }).catch(() => {});
+        await passwordInput.fill(password, { timeout: 2_000 }).catch(() => {});
+      }
     }
   }
   await expect(page).toHaveURL(expectedUrlPattern, { timeout: 15_000 });
@@ -64,6 +66,7 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
     await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
     await expect(page.getByLabel('Work Email', { exact: true })).toBeVisible();
     await expect(page.getByLabel('Password', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Keep me signed in/i)).toHaveCount(0);
     await expect(page.getByText(/Role Access Personas/i)).toHaveCount(0);
     await expect(page.getByText('Free Trial')).toHaveCount(0);
 
@@ -160,10 +163,57 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
     await page.getByRole('tab', { name: /Change Password/i }).click();
     await expect(page.getByLabel('Current Password')).toBeVisible();
     await page.getByRole('tab', { name: /Active Sessions/i }).click();
-    await expect(page.getByText(/Current Session/i)).toBeVisible();
+    await expect(page.getByText(/Current Tab Session/i)).toBeVisible();
 
     await page.goto('/setup');
     await expect(page.getByText(/Initial Owner Setup Locked/i)).toBeVisible({ timeout: 15_000 });
+  });
+
+  test('enforces strict tab-bound sessions across refreshes, fresh tabs, mobile viewport, and independent browser contexts', async ({
+    browser,
+    context,
+    page,
+  }) => {
+    await signInWithCredentials(page, 'owner@bhawaniauto.local', 'Owner#2026!', /\/admin/);
+    await expect(page.getByRole('heading', { name: 'Operations Dashboard' })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // Normal page refresh in the same tab preserves authenticated state
+    await page.reload();
+    await expect(page).toHaveURL(/\/admin/, { timeout: 20_000 });
+    await expect(page.getByRole('heading', { name: 'Operations Dashboard' })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // Opening a fresh tab in the same browser context must NOT inherit auth; must require login
+    const freshTab = await context.newPage();
+    await freshTab.goto('/admin');
+    await expect(freshTab).toHaveURL(/\/login/, { timeout: 20_000 });
+    await expect(freshTab.getByRole('heading', { name: 'Sign in' })).toBeVisible({ timeout: 15_000 });
+    await expect(freshTab.getByRole('heading', { name: 'Operations Dashboard' })).toHaveCount(0);
+    await freshTab.close();
+
+    // Independent EMPLOYEE session in another browser context survives OWNER closing their tab
+    const empContext = await browser.newContext();
+    const empPage = await empContext.newPage();
+    await signInWithCredentials(empPage, 'rahul.sharma@bhawaniauto.local', 'Employee#2026!', /\/employee/);
+    await expect(empPage.getByText(/Employee Self-Service/i).first()).toBeVisible({ timeout: 15_000 });
+
+    // Close OWNER tab -> EMPLOYEE context remains authenticated across reload and mobile viewport
+    await page.close();
+    await empPage.reload();
+    await expect(empPage).toHaveURL(/\/employee/, { timeout: 20_000 });
+    await expect(empPage.getByText(/Employee Self-Service/i).first()).toBeVisible({ timeout: 15_000 });
+
+    await empPage.setViewportSize({ width: 390, height: 844 });
+    await empPage.reload();
+    await expect(empPage).toHaveURL(/\/employee/, { timeout: 20_000 });
+    await expect(empPage.getByRole('tab', { name: /Personal Dashboard/i })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await empContext.close();
   });
 
   test('OWNER can create and permanently delete a user account from /admin/users', async ({

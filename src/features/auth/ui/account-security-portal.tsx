@@ -20,6 +20,7 @@ import type {
   UserAccountProfileDto,
   UserSessionDto,
 } from '@shared/contracts';
+import { clearStoredTabToken, setStoredTabToken } from '@/lib/tab-session';
 import { Badge } from '@components/ui/badge';
 import { Button } from '@components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@components/ui/card';
@@ -162,7 +163,7 @@ export function AccountSecurityPortal({
       });
       const json = (await res.json()) as {
         ok?: boolean;
-        data?: { changed: boolean; actor: { mustChangePassword: boolean } };
+        data?: { changed: boolean; actor: { mustChangePassword: boolean }; tabToken?: string };
         error?: { message: string };
       };
       if (!res.ok || !json.ok) {
@@ -170,6 +171,10 @@ export function AccountSecurityPortal({
         setPwError(msg);
         toast({ title: 'Password Update Rejected', description: msg, variant: 'error' });
         return;
+      }
+
+      if (json.data?.tabToken) {
+        setStoredTabToken(json.data.tabToken);
       }
 
       setCurrentPassword('');
@@ -213,6 +218,7 @@ export function AccountSecurityPortal({
         return;
       }
       if (isCurrent) {
+        clearStoredTabToken();
         window.location.assign('/login');
         return;
       }
@@ -245,12 +251,16 @@ export function AccountSecurityPortal({
 
   async function logoutEverywhere() {
     await revokeAllOtherDevices();
-    await fetch('/api/v1/auth/logout', {
-      method: 'POST',
-      credentials: 'same-origin',
-      cache: 'no-store',
-    });
-    window.location.assign('/login');
+    try {
+      await fetch('/api/v1/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+    } finally {
+      clearStoredTabToken();
+      window.location.assign('/login');
+    }
   }
 
   async function beginMfaSetup() {
@@ -632,8 +642,7 @@ export function AccountSecurityPortal({
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-semibold text-foreground">{s.deviceLabel}</span>
-                        {s.isCurrent && <Badge variant="success">Current Session</Badge>}
-                        {s.rememberMe && <Badge variant="outline">Remembered Device</Badge>}
+                        {s.isCurrent && <Badge variant="success">Current Tab Session</Badge>}
                       </div>
                       <div className="text-xs text-muted-foreground">
                         Browser: {s.browserName} · IP: {s.ipAddress ?? 'Unknown'}

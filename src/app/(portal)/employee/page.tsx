@@ -22,6 +22,7 @@ export default async function EmployeePortalPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   const [{ tab }, data] = await Promise.all([searchParams, getEmployeeDashboardData()]);
+  if (!data) return null;
   const initialTab: EmployeePortalTab = VALID_TABS.includes(tab as EmployeePortalTab)
     ? (tab as EmployeePortalTab)
     : 'overview';

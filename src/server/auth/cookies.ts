@@ -4,15 +4,14 @@ import type { SessionSecurityConfig } from '@infra/config/runtime';
 export function setSessionCookie(
   response: NextResponse,
   signedToken: string,
-  expiresAt: Date,
   config: Pick<SessionSecurityConfig, 'sessionCookieName' | 'isProduction'>,
 ): void {
+  // Strict HTTP-only browser session cookie: omit Max-Age and Expires so credentials never persist across browser restarts.
   response.cookies.set(config.sessionCookieName, signedToken, {
     httpOnly: true,
     secure: config.isProduction,
     sameSite: 'lax',
     path: '/',
-    expires: expiresAt,
   });
 }
 

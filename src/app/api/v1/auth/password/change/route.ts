@@ -38,13 +38,13 @@ export async function POST(request: Request) {
     );
 
     const response = okResponse(
-      { changed: true, actor: result.actor },
+      { changed: true, actor: result.actor, tabToken: result.tabToken },
       requestId,
       200,
       undefined,
       rateHeaders,
     );
-    setSessionCookie(response, result.signedToken, result.expiresAt, config);
+    setSessionCookie(response, result.signedToken, config);
     return response;
   } catch (error) {
     return errorResponse(error, requestId);
