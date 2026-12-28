@@ -137,6 +137,7 @@ enum SalaryPaymentStatus {
 
 enum PaymentMethod {
   BANK_TRANSFER
+  UPI
   ACH
   NEFT_RTGS
   CHEQUE
@@ -145,13 +146,10 @@ enum PaymentMethod {
 }
 
 enum AdvanceStatus {
-  REQUESTED
-  APPROVED
-  DISBURSED
-  REPAYING
-  SETTLED
-  REJECTED
-  CANCELLED
+  ISSUED
+  OUTSTANDING
+  PARTIALLY_RECOVERED
+  DEDUCTED
 }
 
 enum NotificationChannel {
@@ -955,29 +953,32 @@ model SalaryPayment {
 }
 
 model EmployeeAdvance {
-  id                       String        @id @default(uuid()) @db.Uuid
-  employeeId               String        @db.Uuid
-  currency                 String        @default("INR") @db.Char(3)
-  principalAmountMinor     BigInt
-  principalAmountDecimal   Decimal       @default(0) @db.Decimal(14, 2)
-  installmentAmountMinor   BigInt
-  installmentAmountDecimal Decimal       @default(0) @db.Decimal(14, 2)
-  remainingBalanceMinor    BigInt
-  remainingBalanceDecimal  Decimal       @default(0) @db.Decimal(14, 2)
-  reason                   String        @db.Text
-  status                 AdvanceStatus @default(REQUESTED)
-  approvedByUserId       String?       @db.Uuid
-  approvedAt             DateTime?     @db.Timestamptz(6)
-  disbursedAt            DateTime?     @db.Timestamptz(6)
-  disbursementRef        String?       @db.VarChar(120)
-  version                Int           @default(1)
-  createdAt              DateTime      @default(now()) @db.Timestamptz(6)
-  updatedAt              DateTime      @updatedAt @db.Timestamptz(6)
+  id                      String        @id @default(uuid()) @db.Uuid
+  employeeId              String        @db.Uuid
+  currency                String        @default("INR") @db.Char(3)
+  principalAmountMinor    BigInt
+  principalAmountDecimal  Decimal       @default(0) @db.Decimal(14, 2)
+  remainingBalanceMinor   BigInt
+  remainingBalanceDecimal Decimal       @default(0) @db.Decimal(14, 2)
+  advanceDate             DateTime      @db.Date
+  applicableYear          Int
+  applicableMonth         Int
+  paymentMethod           PaymentMethod @default(CASH)
+  referenceNumber         String?       @db.VarChar(120)
+  remarks                 String?       @db.Text
+  status                  AdvanceStatus @default(ISSUED)
+  issuedByUserId          String?       @db.Uuid
+  deductedAt              DateTime?     @db.Timestamptz(6)
+  version                 Int           @default(1)
+  createdAt               DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt               DateTime      @updatedAt @db.Timestamptz(6)
 
   employee   Employee           @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   repayments AdvanceRepayment[]
 
   @@index([employeeId, status])
+  @@index([applicableYear, applicableMonth, status])
+  @@index([advanceDate(sort: Desc)])
   @@map("employee_advances")
 }
 

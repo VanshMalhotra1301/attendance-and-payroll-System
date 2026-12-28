@@ -35,6 +35,7 @@ export const SalaryPaymentStatusSchema = z.enum([
 ]);
 export const PaymentMethodSchema = z.enum([
   'BANK_TRANSFER',
+  'UPI',
   'ACH',
   'NEFT_RTGS',
   'CHEQUE',
@@ -42,13 +43,10 @@ export const PaymentMethodSchema = z.enum([
   'OTHER',
 ]);
 export const AdvanceStatusSchema = z.enum([
-  'REQUESTED',
-  'APPROVED',
-  'DISBURSED',
-  'REPAYING',
-  'SETTLED',
-  'REJECTED',
-  'CANCELLED',
+  'ISSUED',
+  'OUTSTANDING',
+  'PARTIALLY_RECOVERED',
+  'DEDUCTED',
 ]);
 
 export const CreatePayrollPolicySchema = z.object({
@@ -133,20 +131,17 @@ export const RecordSalaryPaymentSchema = z.object({
 export type RecordSalaryPaymentRequest = z.infer<typeof RecordSalaryPaymentSchema>;
 
 export const CreateEmployeeAdvanceSchema = z.object({
-  employeeId: UuidSchema.optional(),
+  employeeId: UuidSchema,
+  amountMinor: NonNegativeMoneyMinorSchema.min(100, {
+    message: 'Advance amount must be at least 1.00.',
+  }),
+  advanceDate: LocalDateSchema,
+  paymentMethod: PaymentMethodSchema,
+  referenceNumber: z.string().trim().max(120).optional(),
+  remarks: z.string().trim().max(500).optional(),
   currency: CurrencyCodeSchema.optional(),
-  principalAmountMinor: NonNegativeMoneyMinorSchema.min(100),
-  installmentAmountMinor: NonNegativeMoneyMinorSchema.min(100),
-  reason: z.string().trim().min(5).max(500),
 });
 export type CreateEmployeeAdvanceRequest = z.infer<typeof CreateEmployeeAdvanceSchema>;
-
-export const AdvanceDecisionSchema = z.object({
-  decision: z.enum(['APPROVED', 'REJECTED', 'DISBURSED']),
-  disbursementRef: z.string().trim().max(120).optional(),
-  expectedVersion: z.number().int().min(1),
-});
-export type AdvanceDecisionRequest = z.infer<typeof AdvanceDecisionSchema>;
 
 export interface PayrollPolicyDto {
   id: string;
@@ -291,13 +286,17 @@ export interface EmployeeAdvanceDto {
   employeeName?: string;
   currency: string;
   principalAmountMinor: number;
-  installmentAmountMinor: number;
   remainingBalanceMinor: number;
-  reason: string;
+  recoveredAmountMinor: number;
+  advanceDate: string;
+  applicableYear: number;
+  applicableMonth: number;
+  applicablePeriod: string;
+  paymentMethod: z.infer<typeof PaymentMethodSchema>;
+  referenceNumber: string | null;
+  remarks: string | null;
   status: z.infer<typeof AdvanceStatusSchema>;
-  disbursementRef: string | null;
-  approvedAt?: string | null;
-  disbursedAt?: string | null;
+  deductedAt: string | null;
   version: number;
   createdAt: string;
 }

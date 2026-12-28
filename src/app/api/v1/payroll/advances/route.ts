@@ -6,6 +6,7 @@ import {
   okResponse,
   parseJsonBody,
   requireAuthenticatedUser,
+  requirePermission,
 } from '@/server/http';
 
 export const runtime = 'nodejs';
@@ -35,7 +36,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const requestId = getRequestId(request);
   try {
-    const { ctx } = await requireAuthenticatedUser({ requestId, request });
+    const { ctx } = await requirePermission('payroll:advances:manage', { requestId, request });
     const body = await parseJsonBody(request, CreateEmployeeAdvanceSchema);
     const created = await getContainer().services.payroll.createAdvance(ctx, body);
     return okResponse(created, requestId, 201);

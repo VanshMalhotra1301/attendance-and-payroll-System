@@ -218,7 +218,7 @@ export function EmployeeSelfServicePortal(props: EmployeeSelfServicePortalProps)
     0,
   );
   const activeAdvanceBalance = props.initialAdvances
-    .filter((a) => a.status === 'DISBURSED' || a.status === 'REPAYING')
+    .filter((a) => a.status !== 'DEDUCTED' && a.remainingBalanceMinor > 0)
     .reduce((sum, a) => sum + a.remainingBalanceMinor, 0);
   const latestPayslip = props.payslips[0] ?? null;
 

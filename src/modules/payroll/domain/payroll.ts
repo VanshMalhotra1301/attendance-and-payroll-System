@@ -14,15 +14,8 @@ export type PayrollRunStatus =
   | 'VOIDED';
 export type SalaryPaymentStatus = 'PENDING' | 'PROCESSING' | 'PAID' | 'FAILED' | 'REVERSED';
 export type PaymentSettlementStatus = 'PENDING' | 'PARTIAL' | 'PAID';
-export type PaymentMethod = 'BANK_TRANSFER' | 'ACH' | 'NEFT_RTGS' | 'CHEQUE' | 'CASH' | 'OTHER';
-export type AdvanceStatus =
-  | 'REQUESTED'
-  | 'APPROVED'
-  | 'DISBURSED'
-  | 'REPAYING'
-  | 'SETTLED'
-  | 'REJECTED'
-  | 'CANCELLED';
+export type PaymentMethod = 'BANK_TRANSFER' | 'UPI' | 'ACH' | 'NEFT_RTGS' | 'CHEQUE' | 'CASH' | 'OTHER';
+export type AdvanceStatus = 'ISSUED' | 'OUTSTANDING' | 'PARTIALLY_RECOVERED' | 'DEDUCTED';
 
 export interface PayrollPolicy {
   readonly id: string;
@@ -184,17 +177,37 @@ export interface EmployeeAdvance {
   readonly employeeId: string;
   readonly currency: string;
   readonly principalAmountMinor: bigint;
-  readonly installmentAmountMinor: bigint;
   readonly remainingBalanceMinor: bigint;
-  readonly reason: string;
+  readonly advanceDate: LocalDateString;
+  readonly applicableYear: number;
+  readonly applicableMonth: number;
+  readonly paymentMethod: PaymentMethod;
+  readonly referenceNumber: string | null;
+  readonly remarks: string | null;
   readonly status: AdvanceStatus;
-  readonly approvedByUserId: string | null;
-  readonly approvedAt: Date | null;
-  readonly disbursedAt: Date | null;
-  readonly disbursementRef: string | null;
+  readonly issuedByUserId: string | null;
+  readonly deductedAt: Date | null;
   readonly version: number;
   readonly createdAt: Date;
   readonly updatedAt: Date;
+}
+
+export function formatYearMonth(year: number, month: number): string {
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+export function advanceYearMonth(year: number, month: number): { year: number; month: number } {
+  if (month >= 12) return { year: year + 1, month: 1 };
+  return { year, month: month + 1 };
+}
+
+export function compareYearMonth(aYear: number, aMonth: number, bYear: number, bMonth: number): number {
+  return (aYear * 12 + aMonth) - (bYear * 12 + bMonth);
+}
+
+export function parseYearMonthFromLocalDate(date: LocalDateString): { year: number; month: number } {
+  const [y, m] = date.split('-');
+  return { year: Number(y), month: Number(m) };
 }
 
 export interface AdvanceRepayment {

@@ -1,6 +1,5 @@
 import type {
   AdjustPayrollEntryRequest,
-  AdvanceDecisionRequest,
   CreateEmployeeAdvanceRequest,
   CreatePayrollPolicyRequest,
   CreatePayrollRunRequest,
@@ -19,6 +18,7 @@ import type {
 } from '@shared/contracts';
 import {
   AppError,
+  asLocalDate,
   authorizeAnyPermission,
   authorizePermission,
   formatMoneyFromMinor,
@@ -41,8 +41,12 @@ import type { EmployeeRepository } from '@modules/employee/repository/employee.r
 import type { LeaveRepository } from '@modules/leave/repository/leave.repository';
 import type { NotificationDispatcherPort } from '@modules/notification/application/ports';
 import {
+  advanceYearMonth,
   canTransitionPayrollRun,
+  compareYearMonth,
   derivePaymentSettlementStatus,
+  formatYearMonth,
+  parseYearMonthFromLocalDate,
   type AdvanceRepayment,
   type EmployeeAdvance,
   type PayrollEntry,
@@ -612,7 +616,11 @@ export class PayrollService {
       });
 
       const empAdvances = advancesPage.items.filter(
-        (a) => a.employeeId === emp.id && (a.status === 'DISBURSED' || a.status === 'REPAYING'),
+        (a) =>
+          a.employeeId === emp.id &&
+          a.status !== 'DEDUCTED' &&
+          a.remainingBalanceMinor > 0n &&
+          compareYearMonth(a.applicableYear, a.applicableMonth, run.year, run.month) <= 0,
       );
 
       const entryId =
@@ -620,6 +628,8 @@ export class PayrollService {
 
       const calc = calculateEmployeePayrollEntry({
         payrollEntryId: entryId,
+        runYear: run.year,
+        runMonth: run.month,
         employee: emp,
         salaryPackage: pkg,
         componentsById,
@@ -849,6 +859,8 @@ export class PayrollService {
         employeesPage,
         holidays,
         leaveTypes,
+        runsPage,
+        allAdvancesPage,
       ] = await Promise.all([
         this.companyRepo.getOrganisationSettings(),
         this.payrollRepo.findPolicyById(ctx, run.policyId),
@@ -861,6 +873,8 @@ export class PayrollService {
         this.employeeRepo.list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 }),
         this.companyRepo.listHolidaysInRange(ctx, run.periodStart, run.periodEnd),
         this.leaveRepo.listLeaveTypes(ctx),
+        this.payrollRepo.listRuns(ctx, { page: 1, pageSize: 200 }),
+        this.payrollRepo.listAdvances(ctx, {}, { page: 1, pageSize: 1000 }),
       ]);
 
       if (!settings || !policy) {
@@ -943,6 +957,27 @@ export class PayrollService {
         ),
       );
 
+      const finalizedPeriodKeys = new Set<string>(
+        runsPage.items
+          .filter((r) => r.status === 'FINALIZED' || r.status === 'PAID')
+          .map((r) => formatYearMonth(r.year, r.month)),
+      );
+      finalizedPeriodKeys.add(formatYearMonth(run.year, run.month));
+
+      let carryPeriod = advanceYearMonth(run.year, run.month);
+      for (
+        let i = 0;
+        i < 24 && finalizedPeriodKeys.has(formatYearMonth(carryPeriod.year, carryPeriod.month));
+        i++
+      ) {
+        carryPeriod = advanceYearMonth(carryPeriod.year, carryPeriod.month);
+      }
+
+      const advanceDetailsById = new Map<
+        string,
+        { advanceDate: string; paymentMethod: string; referenceNumber: string | null }
+      >();
+
       await this.uow.runInOrgTransaction(ctx, async (tx) => {
         // 1) Settle Advance Recoveries atomically with batched duplicate check & advance lookup inside tx
         const existingReps = await this.payrollRepo.listAdvanceRepaymentsForEntries(
@@ -960,6 +995,7 @@ export class PayrollService {
 
         const loadedAdvances = await this.payrollRepo.listAdvancesByIds(ctx, referencedAdvanceIds, tx);
         const advanceById = new Map(loadedAdvances.map((adv) => [adv.id, adv]));
+        const touchedAdvanceIds = new Set<string>();
 
         for (const entry of entries) {
           const advItems = entry.lineItems.filter(
@@ -980,10 +1016,15 @@ export class PayrollService {
             }
 
             const nextRemaining = adv.remainingBalanceMinor - advLi.amountMinor;
-            const nextAdvance = {
+            const nextStatus =
+              nextRemaining === 0n ? ('DEDUCTED' as const) : ('PARTIALLY_RECOVERED' as const);
+            const nextAdvance: EmployeeAdvance = {
               ...adv,
               remainingBalanceMinor: nextRemaining,
-              status: nextRemaining === 0n ? ('SETTLED' as const) : ('REPAYING' as const),
+              status: nextStatus,
+              applicableYear: nextRemaining === 0n ? run.year : carryPeriod.year,
+              applicableMonth: nextRemaining === 0n ? run.month : carryPeriod.month,
+              deductedAt: nextRemaining === 0n ? now : adv.deductedAt,
               version: adv.version + 1,
               updatedAt: now,
             };
@@ -994,6 +1035,12 @@ export class PayrollService {
               tx,
             );
             advanceById.set(adv.id, nextAdvance);
+            touchedAdvanceIds.add(adv.id);
+            advanceDetailsById.set(adv.id, {
+              advanceDate: adv.advanceDate,
+              paymentMethod: adv.paymentMethod,
+              referenceNumber: adv.referenceNumber,
+            });
 
             const repayment: AdvanceRepayment = {
               id: this.ids.nextId(),
@@ -1003,10 +1050,34 @@ export class PayrollService {
               currency: run.currency,
               amountMinor: advLi.amountMinor,
               repaidAt: now,
-              notes: `Recovered in ${run.year}-${mm} finalized payroll`,
+              notes:
+                nextRemaining === 0n
+                  ? `Full advance deduction (advance dated ${adv.advanceDate}) in ${run.year}-${mm}`
+                  : `Partial advance deduction (advance dated ${adv.advanceDate}) in ${run.year}-${mm}; remaining ${Number(nextRemaining) / 100} carried to ${formatYearMonth(carryPeriod.year, carryPeriod.month)}`,
             };
             await this.payrollRepo.appendAdvanceRepayment(ctx, repayment, tx);
           }
+        }
+
+        // Roll forward any open advances assigned to <= finalized period that had 0 deduction (e.g. insufficient/zero salary)
+        for (const adv of allAdvancesPage.items) {
+          if (
+            touchedAdvanceIds.has(adv.id) ||
+            adv.status === 'DEDUCTED' ||
+            adv.remainingBalanceMinor <= 0n ||
+            compareYearMonth(adv.applicableYear, adv.applicableMonth, run.year, run.month) > 0
+          ) {
+            continue;
+          }
+          const carried: EmployeeAdvance = {
+            ...adv,
+            applicableYear: carryPeriod.year,
+            applicableMonth: carryPeriod.month,
+            status: adv.status === 'PARTIALLY_RECOVERED' ? 'PARTIALLY_RECOVERED' : 'OUTSTANDING',
+            version: adv.version + 1,
+            updatedAt: now,
+          };
+          await this.payrollRepo.saveAdvance(ctx, carried, adv.version, tx);
         }
 
         // 2) Create Immutable Payslip Snapshots
@@ -1094,6 +1165,19 @@ export class PayrollService {
                 isAdjustment: li.isAdjustment,
                 notes: li.notes,
               })),
+              advanceDeductions: entry.lineItems
+                .filter((li) => li.code === 'ADV_REC' && li.category === 'DEDUCTION' && li.amountMinor > 0n)
+                .map((li) => {
+                  const advId = li.notes?.startsWith('ADV:') ? li.notes.slice(4) : null;
+                  const meta = advId ? advanceDetailsById.get(advId) : undefined;
+                  return {
+                    advanceId: advId,
+                    advanceDate: meta?.advanceDate ?? null,
+                    paymentMethod: meta?.paymentMethod ?? null,
+                    referenceNumber: meta?.referenceNumber ?? null,
+                    amountMinor: Number(li.amountMinor),
+                  };
+                }),
               grossEarningsMinor: Number(entry.grossEarningsMinor),
               totalDeductionsMinor: Number(entry.totalDeductionsMinor),
               employerContribMinor: Number(entry.employerContribMinor),
@@ -1475,49 +1559,60 @@ export class PayrollService {
     ctx: OrgContext,
     input: CreateEmployeeAdvanceRequest,
   ): Promise<EmployeeAdvanceDto> {
-    const canManageAdvances = hasPermission(ctx, 'payroll:advances:manage');
-    const targetEmployeeId = canManageAdvances
-      ? (input.employeeId ?? ctx.employeeId)
-      : ctx.employeeId;
+    authorizePermission(
+      ctx,
+      'payroll:advances:manage',
+      'Only Owner or Admin may issue salary advances.',
+    );
 
-    if (!canManageAdvances && input.employeeId && input.employeeId !== ctx.employeeId) {
-      throw new AppError('FORBIDDEN', 'Employees may only request advances for themselves.');
-    }
-    if (!targetEmployeeId) {
-      throw new AppError('FORBIDDEN', 'No target employee resolved for salary advance.');
-    }
-
-    if (input.installmentAmountMinor > input.principalAmountMinor) {
-      throw new AppError(
-        'VALIDATION_ERROR',
-        'Monthly installment recovery cannot exceed principal advance amount.',
-      );
-    }
-
-    const [employee, settings] = await Promise.all([
-      this.employeeRepo.findById(ctx, targetEmployeeId),
+    const [employee, settings, runsPage] = await Promise.all([
+      this.employeeRepo.findById(ctx, input.employeeId),
       this.companyRepo.getOrganisationSettings(),
+      this.payrollRepo.listRuns(ctx, { page: 1, pageSize: 200 }),
     ]);
     if (!employee) {
       throw new AppError('NOT_FOUND', 'Employee not found.');
     }
 
+    const finalizedPeriods = new Set(
+      runsPage.items
+        .filter((r) => r.status === 'FINALIZED' || r.status === 'PAID')
+        .map((r) => formatYearMonth(r.year, r.month)),
+    );
+
+    const advanceDate = asLocalDate(input.advanceDate);
+    const initialPeriod = parseYearMonthFromLocalDate(advanceDate);
+    let applicable = { ...initialPeriod };
+    for (
+      let i = 0;
+      i < 24 && finalizedPeriods.has(formatYearMonth(applicable.year, applicable.month));
+      i++
+    ) {
+      applicable = advanceYearMonth(applicable.year, applicable.month);
+    }
+
+    const rolledToNextUnfinalized =
+      applicable.year !== initialPeriod.year || applicable.month !== initialPeriod.month;
     const now = this.clock.now();
-    const principal = BigInt(input.principalAmountMinor);
-    const installment = BigInt(input.installmentAmountMinor);
+    const principal = BigInt(input.amountMinor);
+    const referenceNumber = input.referenceNumber?.trim() ? input.referenceNumber.trim() : null;
+    const remarks = input.remarks?.trim() ? input.remarks.trim() : null;
+
     const advance: EmployeeAdvance = {
       id: this.ids.nextId(),
       employeeId: employee.id,
       currency: (input.currency ?? settings?.currency ?? 'INR').toUpperCase(),
       principalAmountMinor: principal,
-      installmentAmountMinor: installment,
       remainingBalanceMinor: principal,
-      reason: input.reason,
-      status: 'REQUESTED',
-      approvedByUserId: null,
-      approvedAt: null,
-      disbursedAt: null,
-      disbursementRef: null,
+      advanceDate,
+      applicableYear: applicable.year,
+      applicableMonth: applicable.month,
+      paymentMethod: input.paymentMethod,
+      referenceNumber,
+      remarks,
+      status: rolledToNextUnfinalized ? 'OUTSTANDING' : 'ISSUED',
+      issuedByUserId: ctx.actorUserId,
+      deductedAt: null,
       version: 1,
       createdAt: now,
       updatedAt: now,
@@ -1528,13 +1623,17 @@ export class PayrollService {
       await this.audit.record(
         ctx,
         {
-          action: 'EMPLOYEE_ADVANCE_REQUESTED',
+          action: 'EMPLOYEE_ADVANCE_ISSUED',
           entityType: 'EmployeeAdvance',
           entityId: advance.id,
           afterJson: {
             employeeId: employee.id,
-            principalAmountMinor: input.principalAmountMinor,
-            installmentAmountMinor: input.installmentAmountMinor,
+            amountMinor: input.amountMinor,
+            advanceDate: advance.advanceDate,
+            applicablePeriod: formatYearMonth(advance.applicableYear, advance.applicableMonth),
+            paymentMethod: advance.paymentMethod,
+            referenceNumber: advance.referenceNumber,
+            status: advance.status,
           },
         },
         tx,
@@ -1542,72 +1641,6 @@ export class PayrollService {
     });
 
     return this.toAdvanceDto(advance, employee);
-  }
-
-  async decideAdvance(
-    ctx: OrgContext,
-    advanceId: string,
-    input: AdvanceDecisionRequest,
-  ): Promise<EmployeeAdvanceDto> {
-    authorizePermission(ctx, 'payroll:advances:manage', 'Only Owner or Admin may approve or disburse advances.');
-
-    const adv = await this.payrollRepo.findAdvanceById(ctx, advanceId);
-    if (!adv) {
-      throw new AppError('NOT_FOUND', 'Salary advance request not found.');
-    }
-
-    const emp = await this.employeeRepo.findById(ctx, adv.employeeId);
-    const now = this.clock.now();
-
-    if (input.decision === 'APPROVED' && adv.status !== 'REQUESTED') {
-      throw new AppError('CONFLICT', `Advance in status ${adv.status} cannot be approved.`);
-    }
-    if (input.decision === 'REJECTED' && adv.status !== 'REQUESTED' && adv.status !== 'APPROVED') {
-      throw new AppError('CONFLICT', `Advance in status ${adv.status} cannot be rejected.`);
-    }
-    if (input.decision === 'DISBURSED' && adv.status !== 'REQUESTED' && adv.status !== 'APPROVED') {
-      throw new AppError('CONFLICT', `Advance in status ${adv.status} cannot be disbursed.`);
-    }
-
-    const updated: EmployeeAdvance = {
-      ...adv,
-      status: input.decision,
-      approvedByUserId:
-        input.decision === 'APPROVED' || input.decision === 'DISBURSED'
-          ? (adv.approvedByUserId ?? ctx.actorUserId)
-          : adv.approvedByUserId,
-      approvedAt:
-        input.decision === 'APPROVED' || input.decision === 'DISBURSED'
-          ? (adv.approvedAt ?? now)
-          : adv.approvedAt,
-      disbursedAt: input.decision === 'DISBURSED' ? now : adv.disbursedAt,
-      disbursementRef:
-        input.decision === 'DISBURSED'
-          ? (input.disbursementRef ?? adv.disbursementRef ?? `ADV-${adv.id.slice(0, 8).toUpperCase()}`)
-          : adv.disbursementRef,
-      version: adv.version + 1,
-      updatedAt: now,
-    };
-
-    await this.uow.runInOrgTransaction(ctx, async (tx) => {
-      await this.payrollRepo.saveAdvance(ctx, updated, input.expectedVersion, tx);
-      await this.audit.record(
-        ctx,
-        {
-          action: `EMPLOYEE_ADVANCE_${input.decision}`,
-          entityType: 'EmployeeAdvance',
-          entityId: adv.id,
-          beforeJson: { status: adv.status },
-          afterJson: {
-            status: updated.status,
-            disbursementRef: updated.disbursementRef,
-          },
-        },
-        tx,
-      );
-    });
-
-    return this.toAdvanceDto(updated, emp ?? undefined);
   }
 
   private toPolicyDto(p: PayrollPolicy): PayrollPolicyDto {
@@ -1763,6 +1796,7 @@ export class PayrollService {
   }
 
   private toAdvanceDto(a: EmployeeAdvance, employee?: Employee): EmployeeAdvanceDto {
+    const recoveredMinor = a.principalAmountMinor - a.remainingBalanceMinor;
     return {
       id: a.id,
       employeeId: a.employeeId,
@@ -1770,13 +1804,17 @@ export class PayrollService {
       employeeName: employee ? `${employee.firstName} ${employee.lastName}`.trim() : undefined,
       currency: a.currency,
       principalAmountMinor: Number(a.principalAmountMinor),
-      installmentAmountMinor: Number(a.installmentAmountMinor),
       remainingBalanceMinor: Number(a.remainingBalanceMinor),
-      reason: a.reason,
+      recoveredAmountMinor: Number(recoveredMinor > 0n ? recoveredMinor : 0n),
+      advanceDate: a.advanceDate,
+      applicableYear: a.applicableYear,
+      applicableMonth: a.applicableMonth,
+      applicablePeriod: formatYearMonth(a.applicableYear, a.applicableMonth),
+      paymentMethod: a.paymentMethod,
+      referenceNumber: a.referenceNumber,
+      remarks: a.remarks,
       status: a.status,
-      disbursementRef: a.disbursementRef,
-      approvedAt: a.approvedAt?.toISOString() ?? null,
-      disbursedAt: a.disbursedAt?.toISOString() ?? null,
+      deductedAt: a.deductedAt?.toISOString() ?? null,
       version: a.version,
       createdAt: a.createdAt.toISOString(),
     };

@@ -951,11 +951,11 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
         payrollEntryId: bapEntryId,
         componentId: null,
         code: 'ADV_REC',
-        name: 'Salary Advance Installment',
+        name: 'Salary Advance Deduction (2026-11-10)',
         category: 'DEDUCTION',
         amountMinor: 200000n,
         isAdjustment: true,
-        notes: 'Installment 1 of 5',
+        notes: 'ADV:60000000-0000-4000-8000-000000000541',
       },
     ],
     createdAt: now,
@@ -990,10 +990,10 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
         { code: 'PF_EMP', name: 'Provident Fund (Employee)', category: 'DEDUCTION', amountMinor: 360000 },
         {
           code: 'ADV_REC',
-          name: 'Salary Advance Installment',
+          name: 'Salary Advance Deduction (2026-11-10)',
           category: 'DEDUCTION',
           amountMinor: 200000,
-          notes: 'Installment 1 of 5',
+          notes: 'ADV:60000000-0000-4000-8000-000000000541',
         },
       ],
     },
@@ -1017,33 +1017,56 @@ export function createSeededInMemoryStore(): InMemoryDatabaseSnapshot {
     updatedAt: now,
   });
 
-  const bapAdvId = '60000000-0000-4000-8000-000000000541';
-  store.employeeAdvances.set(bapAdvId, {
-    id: bapAdvId,
+  // Historical settled advance deducted in full during Nov 2026 + active Dec 2026 advance awaiting full deduction
+  const bapAdvNovId = '60000000-0000-4000-8000-000000000541';
+  const bapAdvDecId = '60000000-0000-4000-8000-000000000542';
+  store.employeeAdvances.set(bapAdvNovId, {
+    id: bapAdvNovId,
     employeeId: DEMO_IDS.bhawani.empRahul,
     currency: 'INR',
-    principalAmountMinor: 1000000n,
-    installmentAmountMinor: 200000n,
-    remainingBalanceMinor: 800000n,
-    reason: 'Medical family emergency advance',
-    status: 'REPAYING',
-    approvedByUserId: DEMO_IDS.users.admin,
-    approvedAt: new Date('2026-10-20T09:00:00.000Z'),
-    disbursedAt: new Date('2026-10-21T11:00:00.000Z'),
-    disbursementRef: 'ADV-BAP-1001',
+    principalAmountMinor: 200000n,
+    remainingBalanceMinor: 0n,
+    advanceDate: asLocalDate('2026-11-10'),
+    applicableYear: 2026,
+    applicableMonth: 11,
+    paymentMethod: 'BANK_TRANSFER',
+    referenceNumber: 'ADV-BAP-1001',
+    remarks: 'Festival advance (recovered in Nov 2026)',
+    status: 'DEDUCTED',
+    issuedByUserId: DEMO_IDS.users.admin,
+    deductedAt: new Date('2026-12-02T10:00:00.000Z'),
     version: 2,
-    createdAt: now,
+    createdAt: new Date('2026-11-10T09:00:00.000Z'),
+    updatedAt: now,
+  });
+  store.employeeAdvances.set(bapAdvDecId, {
+    id: bapAdvDecId,
+    employeeId: DEMO_IDS.bhawani.empRahul,
+    currency: 'INR',
+    principalAmountMinor: 500000n,
+    remainingBalanceMinor: 500000n,
+    advanceDate: asLocalDate('2026-12-10'),
+    applicableYear: 2026,
+    applicableMonth: 12,
+    paymentMethod: 'UPI',
+    referenceNumber: 'UPI-BAP-1210',
+    remarks: 'Medical family emergency advance',
+    status: 'ISSUED',
+    issuedByUserId: DEMO_IDS.users.admin,
+    deductedAt: null,
+    version: 1,
+    createdAt: new Date('2026-12-10T09:00:00.000Z'),
     updatedAt: now,
   });
   store.advanceRepayments.set('60000000-0000-4000-8000-000000000551', {
     id: '60000000-0000-4000-8000-000000000551',
-    advanceId: bapAdvId,
+    advanceId: bapAdvNovId,
     employeeId: DEMO_IDS.bhawani.empRahul,
     payrollEntryId: bapEntryId,
     currency: 'INR',
     amountMinor: 200000n,
     repaidAt: new Date('2026-12-02T10:00:00.000Z'),
-    notes: 'Auto-deducted in Nov 2026 payroll',
+    notes: 'Full advance deduction (advance dated 2026-11-10) in 2026-11',
   });
 
   // 9. Append-Only Audit Logs & In-App Notifications

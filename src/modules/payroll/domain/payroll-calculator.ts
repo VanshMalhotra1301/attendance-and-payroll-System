@@ -6,13 +6,14 @@ import {
 import type { AttendanceRecord } from '@modules/attendance/domain/attendance';
 import type { Employee, EmployeeSalaryPackage } from '@modules/employee/domain/employee';
 import { asLocalDate, type LocalDateString } from '@shared/kernel';
-import type {
-  EmployeeAdvance,
-  PayrollEntryLineItem,
-  PayrollPolicy,
-  RoundingMode,
-  SalaryComponent,
-  SalaryComponentCategory,
+import {
+  compareYearMonth,
+  type EmployeeAdvance,
+  type PayrollEntryLineItem,
+  type PayrollPolicy,
+  type RoundingMode,
+  type SalaryComponent,
+  type SalaryComponentCategory,
 } from './payroll';
 
 /** Bhawani Auto Parts fixed 30-day salary divisor (30 days = 60 half-days). */
@@ -281,6 +282,8 @@ export interface CalculatedEntryResult {
  */
 export function calculateEmployeePayrollEntry(params: {
   payrollEntryId: string;
+  runYear?: number;
+  runMonth?: number;
   employee: Employee;
   salaryPackage: EmployeeSalaryPackage | null;
   componentsById: ReadonlyMap<string, SalaryComponent>;
@@ -517,15 +520,25 @@ export function calculateEmployeePayrollEntry(params: {
   const otherDeductionsMinor = deductionItems.reduce((sum, x) => sum + x.amountMinor, 0n);
   let availableBeforeAdvance = grossEarningsMinor - otherDeductionsMinor;
 
-  // 3) Advance Recovery (prevent duplicate deductions & negative net pay from auto-advance recovery)
+  // 3) Full Advance Deduction (entire outstanding balance in one go, never exceeds available salary)
   const advancePlans: AdvanceDeductionPlan[] = [];
   let advanceDeductedMinor = 0n;
 
   if (params.policy.autoDeductApprovedAdvances && availableBeforeAdvance > 0n) {
-    for (const adv of params.eligibleAdvances) {
+    const sortedAdvances = [...params.eligibleAdvances].sort(
+      (a, b) =>
+        a.advanceDate.localeCompare(b.advanceDate) ||
+        a.createdAt.getTime() - b.createdAt.getTime(),
+    );
+
+    for (const adv of sortedAdvances) {
+      if (adv.status === 'DEDUCTED' || adv.remainingBalanceMinor <= 0n) {
+        continue;
+      }
       if (
-        (adv.status !== 'DISBURSED' && adv.status !== 'REPAYING') ||
-        adv.remainingBalanceMinor <= 0n
+        params.runYear !== undefined &&
+        params.runMonth !== undefined &&
+        compareYearMonth(adv.applicableYear, adv.applicableMonth, params.runYear, params.runMonth) > 0
       ) {
         continue;
       }
@@ -534,12 +547,15 @@ export function calculateEmployeePayrollEntry(params: {
         continue;
       }
 
-      const desired =
-        adv.installmentAmountMinor < adv.remainingBalanceMinor
-          ? adv.installmentAmountMinor
-          : adv.remainingBalanceMinor;
+      const desired = adv.remainingBalanceMinor;
       const actual = desired <= availableBeforeAdvance ? desired : availableBeforeAdvance;
       if (actual <= 0n) break;
+
+      if (actual < desired) {
+        warnings.push(
+          `Partial advance recovery for advance dated ${adv.advanceDate}: deducted ${(Number(actual) / 100).toFixed(2)}, carrying forward ${(Number(desired - actual) / 100).toFixed(2)}.`,
+        );
+      }
 
       advanceDeductedMinor += actual;
       availableBeforeAdvance -= actual;
@@ -549,7 +565,10 @@ export function calculateEmployeePayrollEntry(params: {
         payrollEntryId: params.payrollEntryId,
         componentId: null,
         code: 'ADV_REC',
-        name: 'Salary Advance Recovery',
+        name:
+          actual < desired
+            ? `Salary Advance Deduction (${adv.advanceDate}, Partial)`
+            : `Salary Advance Deduction (${adv.advanceDate})`,
         category: 'DEDUCTION',
         amountMinor: actual,
         isAdjustment: true,

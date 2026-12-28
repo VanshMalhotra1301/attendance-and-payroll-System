@@ -130,9 +130,18 @@ describe('Phase 7 & 9 Integration: Employee Self-Service, Notifications & Access
     await expect(
       container.services.payroll.createAdvance(rahulCtx, {
         employeeId: otherEmpId,
-        principalAmountMinor: 500000,
-        installmentAmountMinor: 100000,
-        reason: 'Attempted impersonation',
+        amountMinor: 500000,
+        advanceDate: '2026-12-10',
+        paymentMethod: 'CASH',
+        remarks: 'Attempted impersonation',
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      container.services.payroll.createAdvance(rahulCtx, {
+        employeeId: DEMO_IDS.bhawani.empRahul,
+        amountMinor: 500000,
+        advanceDate: '2026-12-10',
+        paymentMethod: 'CASH',
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 

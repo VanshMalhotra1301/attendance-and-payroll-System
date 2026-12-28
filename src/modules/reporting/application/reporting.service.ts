@@ -312,7 +312,7 @@ export class ReportingService {
     }
 
     const activeAdvancesOutstandingMinor = advancesPage.items
-      .filter((a) => a.status === 'DISBURSED' || a.status === 'REPAYING')
+      .filter((a) => a.status !== 'DEDUCTED' && a.remainingBalanceMinor > 0n)
       .reduce((s, a) => s + a.remainingBalanceMinor, 0n);
 
     const deptCounts = new Map<string, number>();
@@ -1182,11 +1182,17 @@ export class ReportingService {
       case 'ADVANCES': {
         const advPage = await this.payrollRepo.listAdvances(ctx, { employeeId }, { page: 1, pageSize: 500 });
         const filtered = advPage.items.filter((a) => {
-          const created = a.createdAt.toISOString().slice(0, 10);
-          if (fromDate && created < fromDate) return false;
-          if (toDate && created > toDate) return false;
+          if (fromDate && a.advanceDate < fromDate) return false;
+          if (toDate && a.advanceDate > toDate) return false;
           const emp = empMap.get(a.employeeId);
-          return matchesSearch(emp, [a.reason, a.disbursementRef ?? '', a.status]);
+          const applicablePeriod = `${a.applicableYear}-${String(a.applicableMonth).padStart(2, '0')}`;
+          return matchesSearch(emp, [
+            a.remarks ?? '',
+            a.referenceNumber ?? '',
+            a.paymentMethod,
+            a.status,
+            applicablePeriod,
+          ]);
         });
 
         let totalPrincipal = 0n;
@@ -1197,42 +1203,46 @@ export class ReportingService {
           const recovered = a.principalAmountMinor - a.remainingBalanceMinor;
           totalPrincipal += a.principalAmountMinor;
           totalRemaining += a.remainingBalanceMinor;
+          const applicablePeriod = `${a.applicableYear}-${String(a.applicableMonth).padStart(2, '0')}`;
 
           return {
             id: a.id,
             cells: {
-              createdDate: a.createdAt.toISOString().slice(0, 10),
+              advanceDate: a.advanceDate,
               employeeCode: emp?.employeeCode ?? a.employeeId.slice(0, 8),
               employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Employee',
               principalMajor: majorNumber(a.principalAmountMinor),
-              installmentMajor: majorNumber(a.installmentAmountMinor),
-              recoveredMajor: majorNumber(recovered),
+              paymentMethod: a.paymentMethod,
+              applicablePeriod,
+              recoveredMajor: majorNumber(recovered > 0n ? recovered : 0n),
               remainingMajor: majorNumber(a.remainingBalanceMinor),
               status: a.status,
-              disbursementRef: a.disbursementRef ?? '—',
-              reason: a.reason,
+              referenceNumber: a.referenceNumber ?? '—',
+              remarks: a.remarks ?? '—',
             },
           };
         });
 
         return {
           title: 'Employee Salary Advances Report',
-          description: 'Principal disbursed, monthly recovery installments, and remaining advance balances.',
+          description:
+            'Month-wise full salary advances, payment methods, full/partial deductions, and remaining outstanding balances.',
           columns: [
-            { key: 'createdDate', label: 'Created' },
+            { key: 'advanceDate', label: 'Advance Date' },
             { key: 'employeeCode', label: 'Emp ID' },
             { key: 'employeeName', label: 'Employee' },
-            { key: 'principalMajor', label: 'Principal', align: 'right' },
-            { key: 'installmentMajor', label: 'Installment', align: 'right' },
+            { key: 'principalMajor', label: 'Advance Amount', align: 'right' },
+            { key: 'paymentMethod', label: 'Method' },
+            { key: 'applicablePeriod', label: 'Payroll Month' },
             { key: 'recoveredMajor', label: 'Recovered', align: 'right' },
             { key: 'remainingMajor', label: 'Remaining', align: 'right' },
             { key: 'status', label: 'Status' },
-            { key: 'disbursementRef', label: 'Ref #' },
+            { key: 'referenceNumber', label: 'Ref #' },
           ],
           allRows,
           summary: [
             { label: 'Advances', value: String(filtered.length) },
-            { label: 'Total Principal', value: formatMoney(totalPrincipal, currency) },
+            { label: 'Total Issued', value: formatMoney(totalPrincipal, currency) },
             { label: 'Total Outstanding', value: formatMoney(totalRemaining, currency) },
           ],
           chartTitle: 'Recovered vs Remaining Advance Balances',

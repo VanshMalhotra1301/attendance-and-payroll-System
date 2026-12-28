@@ -63,6 +63,36 @@ function settlementBadgeVariant(
   }
 }
 
+function advanceStatusBadgeVariant(
+  status: string,
+): 'success' | 'warning' | 'secondary' | 'outline' {
+  switch (status) {
+    case 'DEDUCTED':
+      return 'success';
+    case 'PARTIALLY_RECOVERED':
+      return 'warning';
+    case 'OUTSTANDING':
+      return 'secondary';
+    default:
+      return 'outline';
+  }
+}
+
+function formatPaymentMethodLabel(method: string): string {
+  switch (method) {
+    case 'CASH':
+      return 'Cash';
+    case 'BANK_TRANSFER':
+      return 'Bank';
+    case 'UPI':
+      return 'UPI';
+    case 'NEFT_RTGS':
+      return 'NEFT / RTGS';
+    default:
+      return method;
+  }
+}
+
 export interface AdminPayrollPanelProps {
   currency: string;
   employees: readonly EmployeeDto[];
@@ -139,12 +169,15 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
   const [payMethod, setPayMethod] = useState<'BANK_TRANSFER' | 'NEFT_RTGS' | 'ACH' | 'CASH' | 'CHEQUE'>('BANK_TRANSFER');
   const [payRef, setPayRef] = useState('');
 
-  // Advance creation modal
+  // Advance creation modal (Mandatory Advance Date, Full Recovery — No Installments)
   const [advOpen, setAdvOpen] = useState(false);
   const [advEmpId, setAdvEmpId] = useState(props.employees[0]?.id ?? '');
-  const [advPrincipalMajor, setAdvPrincipalMajor] = useState('10000');
-  const [advInstallmentMajor, setAdvInstallmentMajor] = useState('2500');
-  const [advReason, setAdvReason] = useState('');
+  const [advAmountMajor, setAdvAmountMajor] = useState('');
+  const [advDate, setAdvDate] = useState('');
+  const [advMethod, setAdvMethod] = useState<'CASH' | 'BANK_TRANSFER' | 'UPI'>('CASH');
+  const [advReference, setAdvReference] = useState('');
+  const [advRemarks, setAdvRemarks] = useState('');
+  const [advMonthFilter, setAdvMonthFilter] = useState<string>('ALL');
 
   // Payslip preview modal
   const [viewingSlip, setViewingSlip] = useState<PayslipDto | null>(null);
@@ -382,14 +415,24 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
 
   async function handleCreateAdvance(e: FormEvent) {
     e.preventDefault();
+    if (!advDate) {
+      toast({
+        title: 'Advance Date Required',
+        description: 'Please select the advance payment date.',
+        variant: 'error',
+      });
+      return;
+    }
     const res = await fetch('/api/v1/payroll/advances', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         employeeId: advEmpId,
-        principalAmountMinor: Math.round(Number(advPrincipalMajor) * 100),
-        installmentAmountMinor: Math.round(Number(advInstallmentMajor) * 100),
-        reason: advReason,
+        amountMinor: Math.round(Number(advAmountMajor) * 100),
+        advanceDate: advDate,
+        paymentMethod: advMethod,
+        referenceNumber: advReference.trim() || undefined,
+        remarks: advRemarks.trim() || undefined,
       }),
     });
     const json = (await res.json()) as { data?: EmployeeAdvanceDto; error?: { message: string } };
@@ -399,27 +442,15 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
     }
     setAdvances((prev) => [json.data!, ...prev]);
     setAdvOpen(false);
-    setAdvReason('');
-    toast({ title: 'Advance recorded', variant: 'success' });
-    props.onRefreshAuditLogs?.();
-  }
-
-  async function handleDecideAdvance(
-    adv: EmployeeAdvanceDto,
-    decision: 'APPROVED' | 'DISBURSED' | 'REJECTED',
-  ) {
-    const res = await fetch(`/api/v1/payroll/advances/${adv.id}/decision`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision, expectedVersion: adv.version }),
+    setAdvAmountMajor('');
+    setAdvDate('');
+    setAdvReference('');
+    setAdvRemarks('');
+    toast({
+      title: 'Advance issued',
+      description: `Allocated to payroll period ${json.data.applicablePeriod} for full one-time recovery.`,
+      variant: 'success',
     });
-    const json = (await res.json()) as { data?: EmployeeAdvanceDto; error?: { message: string } };
-    if (!res.ok || !json.data) {
-      toast({ title: 'Advance update failed', description: json.error?.message, variant: 'error' });
-      return;
-    }
-    setAdvances((prev) => prev.map((a) => (a.id === adv.id ? json.data! : a)));
-    toast({ title: `Advance ${decision.toLowerCase()}`, variant: 'success' });
     props.onRefreshAuditLogs?.();
   }
 
@@ -711,17 +742,16 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
               <TableHeader>
                 <TableRow>
                   <TableHead>Employee</TableHead>
-                  <TableHead className="text-right">Monthly Fixed</TableHead>
-                  <TableHead className="text-right">Daily (/30)</TableHead>
-                  <TableHead className="text-right">P / H / A / PL / UL</TableHead>
-                  <TableHead className="text-right">Payable</TableHead>
-                  <TableHead className="text-right">Att. Salary</TableHead>
+                  <TableHead className="text-right">Monthly Salary</TableHead>
+                  <TableHead className="text-right">Daily Salary (/30)</TableHead>
+                  <TableHead className="text-right">Payable Days</TableHead>
+                  <TableHead className="text-right">Attendance Salary</TableHead>
                   <TableHead className="text-right">Bonus</TableHead>
-                  <TableHead className="text-right">Advances</TableHead>
-                  <TableHead className="text-right">Other Ded.</TableHead>
+                  <TableHead className="text-right">Total Advance Deduction</TableHead>
+                  <TableHead className="text-right">Other Deductions</TableHead>
                   <TableHead className="text-right">Net Payable</TableHead>
-                  <TableHead className="text-right">Paid</TableHead>
-                  <TableHead>Balance / Status</TableHead>
+                  <TableHead className="text-right">Paid Amount</TableHead>
+                  <TableHead className="text-right">Remaining Balance</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -737,15 +767,15 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                         <div className="font-semibold whitespace-nowrap">
                           {entry.employeeCode} · {entry.employeeName ?? entry.employeeId}
                         </div>
+                        <div className="text-[11px] text-muted-foreground tabular-nums whitespace-nowrap">
+                          {entry.presentDays}P / {entry.halfDays}H / {entry.absentDays}A · PL:{entry.paidLeaveDays} UL:{entry.unpaidLeaveDays}
+                        </div>
                       </TableCell>
                       <TableCell className="text-right tabular-nums text-xs whitespace-nowrap">
                         {formatMoneyMinorClient(entry.monthlySalaryMinor, activeDetail.run.currency)}
                       </TableCell>
                       <TableCell className="text-right tabular-nums text-xs whitespace-nowrap">
                         {formatMoneyMinorClient(entry.dailySalaryMinor, activeDetail.run.currency)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums text-[11px] text-muted-foreground whitespace-nowrap">
-                        {entry.presentDays}P / {entry.halfDays}H / {entry.absentDays}A · PL:{entry.paidLeaveDays} UL:{entry.unpaidLeaveDays}
                       </TableCell>
                       <TableCell className="text-right tabular-nums text-xs font-medium whitespace-nowrap">
                         {entry.payableDaysHalf / 2}d
@@ -768,15 +798,15 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                       <TableCell className="text-right tabular-nums text-xs whitespace-nowrap">
                         {formatMoneyMinorClient(entry.paidAmountMinor, activeDetail.run.currency)}
                       </TableCell>
-                      <TableCell className="text-xs whitespace-nowrap">
-                        <Badge variant={settlementBadgeVariant(entry.paymentStatus)}>
-                          {entry.paymentStatus}
-                        </Badge>
-                        {entry.remainingAmountMinor > 0 && (
-                          <div className="mt-0.5 text-[10px] text-muted-foreground tabular-nums">
-                            Due: {formatMoneyMinorClient(entry.remainingAmountMinor, activeDetail.run.currency)}
-                          </div>
-                        )}
+                      <TableCell className="text-right text-xs whitespace-nowrap">
+                        <div className="font-semibold tabular-nums">
+                          {formatMoneyMinorClient(entry.remainingAmountMinor, activeDetail.run.currency)}
+                        </div>
+                        <div className="mt-0.5">
+                          <Badge variant={settlementBadgeVariant(entry.paymentStatus)}>
+                            {entry.paymentStatus}
+                          </Badge>
+                        </div>
                       </TableCell>
                       <TableCell className="text-right">
                         {!locked ? (
@@ -818,31 +848,52 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
         </Card>
       )}
 
-      {/* Advances + Payments & Payslips */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between">
-              <div>
-                <CardTitle>Employee Salary Advances</CardTitle>
-                <CardDescription>Auto-recovered on monthly payroll finalization</CardDescription>
-              </div>
+      {/* Month-Wise Employee Salary Advances (Full One-Time Deduction) */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle>Employee Salary Advances (Month-Wise)</CardTitle>
+              <CardDescription>
+                Full advance amount is deducted once in its applicable payroll month; insufficient salary carries only the remaining balance forward.
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={advMonthFilter} onValueChange={setAdvMonthFilter}>
+                <SelectTrigger className="h-8 w-40 text-xs">
+                  <SelectValue placeholder="All Months" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Payroll Months</SelectItem>
+                  {Array.from(new Set(advances.map((a) => a.applicablePeriod)))
+                    .sort()
+                    .reverse()
+                    .map((period) => (
+                      <SelectItem key={period} value={period}>
+                        Month {period}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
               <Dialog open={advOpen} onOpenChange={setAdvOpen}>
                 <DialogTrigger asChild>
-                  <Button size="sm" variant="outline" className="gap-1">
+                  <Button size="sm" variant="outline" className="h-8 gap-1">
                     <Plus className="h-3.5 w-3.5" />
                     Issue Advance
                   </Button>
                 </DialogTrigger>
                 <DialogContent>
                   <DialogHeader>
-                    <DialogTitle>Record Employee Advance</DialogTitle>
+                    <DialogTitle>Issue Employee Salary Advance</DialogTitle>
+                    <DialogDescription>
+                      The full advance amount will be deducted automatically in the applicable payroll month.
+                    </DialogDescription>
                   </DialogHeader>
                   <form onSubmit={handleCreateAdvance} className="space-y-3">
                     <div className="space-y-1">
-                      <Label>Employee</Label>
+                      <Label htmlFor="adv-emp">Employee</Label>
                       <Select value={advEmpId} onValueChange={setAdvEmpId}>
-                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectTrigger id="adv-emp"><SelectValue placeholder="Select employee" /></SelectTrigger>
                         <SelectContent>
                           {props.employees.map((e) => (
                             <SelectItem key={e.id} value={e.id}>{e.employeeCode} · {e.fullName}</SelectItem>
@@ -852,68 +903,135 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="space-y-1">
-                        <Label htmlFor="adv-p">Principal ({props.currency})</Label>
-                        <Input id="adv-p" type="number" min={1} step="0.01" value={advPrincipalMajor} onChange={(e) => setAdvPrincipalMajor(e.target.value)} required />
+                        <Label htmlFor="adv-amt">Advance Amount ({props.currency})</Label>
+                        <Input
+                          id="adv-amt"
+                          type="number"
+                          min={1}
+                          step="0.01"
+                          value={advAmountMajor}
+                          onChange={(e) => setAdvAmountMajor(e.target.value)}
+                          placeholder="5000"
+                          required
+                        />
                       </div>
                       <div className="space-y-1">
-                        <Label htmlFor="adv-i">Monthly Installment</Label>
-                        <Input id="adv-i" type="number" min={1} step="0.01" value={advInstallmentMajor} onChange={(e) => setAdvInstallmentMajor(e.target.value)} required />
+                        <Label htmlFor="adv-date">Advance Date</Label>
+                        <Input
+                          id="adv-date"
+                          type="date"
+                          value={advDate}
+                          onChange={(e) => setAdvDate(e.target.value)}
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="adv-method">Payment Method</Label>
+                        <Select
+                          value={advMethod}
+                          onValueChange={(v) => setAdvMethod(v as 'CASH' | 'BANK_TRANSFER' | 'UPI')}
+                        >
+                          <SelectTrigger id="adv-method"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="CASH">Cash</SelectItem>
+                            <SelectItem value="BANK_TRANSFER">Bank Transfer</SelectItem>
+                            <SelectItem value="UPI">UPI</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="adv-ref">Reference Number (Optional)</Label>
+                        <Input
+                          id="adv-ref"
+                          value={advReference}
+                          onChange={(e) => setAdvReference(e.target.value)}
+                          placeholder="UTR / UPI Ref / Voucher #"
+                        />
                       </div>
                     </div>
                     <div className="space-y-1">
-                      <Label htmlFor="adv-r">Reason</Label>
-                      <Input id="adv-r" value={advReason} onChange={(e) => setAdvReason(e.target.value)} placeholder="Emergency salary advance" required />
+                      <Label htmlFor="adv-remarks">Remarks (Optional)</Label>
+                      <Input
+                        id="adv-remarks"
+                        value={advRemarks}
+                        onChange={(e) => setAdvRemarks(e.target.value)}
+                        placeholder="Optional note for this salary advance"
+                      />
                     </div>
                     <DialogFooter>
                       <Button type="button" variant="outline" onClick={() => setAdvOpen(false)}>Cancel</Button>
-                      <Button type="submit">Create Advance</Button>
+                      <Button type="submit">Issue Advance</Button>
                     </DialogFooter>
                   </form>
                 </DialogContent>
               </Dialog>
             </div>
-          </CardHeader>
-          <CardContent className="space-y-2.5">
-            {advances.length === 0 ? (
-              <EmptyState title="No active advances" description="Disbursed salary advances appear here." />
-            ) : (
-              advances.map((adv) => (
-                <div key={adv.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-xs">
-                  <div>
-                    <div className="font-semibold">
-                      {adv.employeeName ?? adv.employeeId} · Principal{' '}
-                      {formatMoneyMinorClient(adv.principalAmountMinor, adv.currency)}
-                    </div>
-                    <div className="text-muted-foreground tabular-nums">
-                      Remaining: {formatMoneyMinorClient(adv.remainingBalanceMinor, adv.currency)} · Installment:{' '}
-                      {formatMoneyMinorClient(adv.installmentAmountMinor, adv.currency)} · {adv.reason}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {adv.status === 'REQUESTED' && (
-                      <>
-                        <Button size="sm" variant="outline" onClick={() => void handleDecideAdvance(adv, 'DISBURSED')}>
-                          Approve &amp; Disburse
-                        </Button>
-                        <Button size="sm" variant="outline" onClick={() => void handleDecideAdvance(adv, 'REJECTED')}>
-                          Reject
-                        </Button>
-                      </>
-                    )}
-                    {adv.status === 'APPROVED' && (
-                      <Button size="sm" variant="outline" onClick={() => void handleDecideAdvance(adv, 'DISBURSED')}>
-                        Disburse
-                      </Button>
-                    )}
-                    <Badge variant="outline">{adv.status}</Badge>
-                  </div>
-                </div>
-              ))
-            )}
-          </CardContent>
-        </Card>
+          </div>
+        </CardHeader>
+        <CardContent className="overflow-x-auto">
+          {advances.filter((a) => advMonthFilter === 'ALL' || a.applicablePeriod === advMonthFilter).length === 0 ? (
+            <EmptyState title="No advances recorded" description="Issued employee salary advances appear here by payroll month." />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Employee</TableHead>
+                  <TableHead className="text-right">Advance Amount</TableHead>
+                  <TableHead>Advance Date</TableHead>
+                  <TableHead>Payment Method</TableHead>
+                  <TableHead>Applicable Month</TableHead>
+                  <TableHead>Deduction Status</TableHead>
+                  <TableHead className="text-right">Remaining Outstanding</TableHead>
+                  <TableHead>Remarks</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {advances
+                  .filter((a) => advMonthFilter === 'ALL' || a.applicablePeriod === advMonthFilter)
+                  .map((adv) => (
+                    <TableRow key={adv.id}>
+                      <TableCell className="text-xs font-medium whitespace-nowrap">
+                        {adv.employeeCode ? `${adv.employeeCode} · ` : ''}
+                        {adv.employeeName ?? adv.employeeId}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-xs font-semibold whitespace-nowrap">
+                        {formatMoneyMinorClient(adv.principalAmountMinor, adv.currency)}
+                      </TableCell>
+                      <TableCell className="tabular-nums text-xs whitespace-nowrap">
+                        {adv.advanceDate}
+                      </TableCell>
+                      <TableCell className="text-xs whitespace-nowrap">
+                        <div>{formatPaymentMethodLabel(adv.paymentMethod)}</div>
+                        {adv.referenceNumber && (
+                          <div className="font-mono text-[11px] text-muted-foreground">
+                            {adv.referenceNumber}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs whitespace-nowrap">
+                        {adv.applicablePeriod}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <Badge variant={advanceStatusBadgeVariant(adv.status)}>{adv.status}</Badge>
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-xs font-semibold whitespace-nowrap">
+                        {formatMoneyMinorClient(adv.remainingBalanceMinor, adv.currency)}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground max-w-[220px] truncate">
+                        {adv.remarks ?? '—'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
 
-        <Card>
+      {/* Issued Payslips & Salary Payments */}
+      <Card>
           <CardHeader>
             <CardTitle>Issued Payslips &amp; Salary Payments</CardTitle>
             <CardDescription>Immutable snapshots with PDF downloads &amp; payment ledger</CardDescription>
@@ -989,8 +1107,7 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
               </div>
             )}
           </CardContent>
-        </Card>
-      </div>
+      </Card>
 
       {/* Add Bonus / Deduction Modal */}
       <Dialog open={Boolean(adjEntry)} onOpenChange={(o) => !o && setAdjEntry(null)}>

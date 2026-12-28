@@ -57,19 +57,29 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
       expectedVersion: priyaProfile.version,
     });
 
-    // Admin requests & disburses advance for Priya
+    // Admin issues advance directly for Priya with mandatory Advance Date (no installment workflow)
     const priyaAdv = await container.services.payroll.createAdvance(accCtx, {
       employeeId: DEMO_IDS.bhawani.empPriya,
-      principalAmountMinor: 1000000,
-      installmentAmountMinor: 250000,
-      reason: 'Relocation setup advance',
+      amountMinor: 1000000,
+      advanceDate: '2026-12-08',
+      paymentMethod: 'BANK_TRANSFER',
+      referenceNumber: 'NEFT-ADV-22',
+      remarks: 'Relocation setup advance',
     });
-    const disbursedPriyaAdv = await container.services.payroll.decideAdvance(accCtx, priyaAdv.id, {
-      decision: 'DISBURSED',
-      disbursementRef: 'NEFT-ADV-22',
-      expectedVersion: priyaAdv.version,
+    expect(priyaAdv.status).toBe('ISSUED');
+    expect(priyaAdv.advanceDate).toBe('2026-12-08');
+    expect(priyaAdv.applicablePeriod).toBe('2026-12');
+    expect(priyaAdv.paymentMethod).toBe('BANK_TRANSFER');
+
+    // Oversized advance for Priya's other advance scenario (exceeds salary -> partial recovery & carry-forward)
+    const oversizedEmpAdv = await container.services.payroll.createAdvance(accCtx, {
+      employeeId: DEMO_IDS.bhawani.empPriya,
+      amountMinor: 6000000, // Combined ₹70,000 advances exceed Priya's monthly net pay!
+      advanceDate: '2026-12-09',
+      paymentMethod: 'UPI',
+      referenceNumber: 'UPI-PRIYA-09',
     });
-    expect(disbursedPriyaAdv.status).toBe('DISBURSED');
+    expect(oversizedEmpAdv.status).toBe('ISSUED');
 
     // Employee blocked from generating payroll runs
     await expect(
@@ -99,7 +109,8 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
     ).rejects.toMatchObject({ code: 'CONFLICT' });
 
     const rahulEntryBefore = preview.entries.find((e) => e.employeeId === DEMO_IDS.bhawani.empRahul)!;
-    expect(rahulEntryBefore.advanceDeductedMinor).toBe(200000);
+    // Full ₹5,000 Dec advance (no ₹2 or partial installment!)
+    expect(rahulEntryBefore.advanceDeductedMinor).toBe(500000);
     expect(rahulEntryBefore.netPayMinor).toBe(
       rahulEntryBefore.grossEarningsMinor - rahulEntryBefore.totalDeductionsMinor,
     );
@@ -157,9 +168,32 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
       page: 1,
       pageSize: 20,
     });
+    // Rahul's ₹5,000 advance is completely DEDUCTED; Priya's Dec 8 advance DEDUCTED and Dec 9 advance PARTIALLY_RECOVERED -> 2027-01
+    const rahulDecAdvAfter = advancesAfter.items.find((a) => a.advanceDate === '2026-12-10')!;
+    expect(rahulDecAdvAfter.remainingBalanceMinor).toBe(0);
+    expect(rahulDecAdvAfter.status).toBe('DEDUCTED');
+
     const priyaAdvAfter = advancesAfter.items.find((a) => a.id === priyaAdv.id)!;
-    expect(priyaAdvAfter.remainingBalanceMinor).toBe(750000);
-    expect(priyaAdvAfter.status).toBe('REPAYING');
+    expect(priyaAdvAfter.remainingBalanceMinor).toBe(0);
+    expect(priyaAdvAfter.status).toBe('DEDUCTED');
+
+    const priyaOversizedAfter = advancesAfter.items.find((a) => a.id === oversizedEmpAdv.id)!;
+    expect(priyaOversizedAfter.status).toBe('PARTIALLY_RECOVERED');
+    expect(priyaOversizedAfter.remainingBalanceMinor).toBeGreaterThan(0);
+    expect(priyaOversizedAfter.applicablePeriod).toBe('2027-01');
+    const priyaDecEntry = finalized.entries.find((e) => e.employeeId === DEMO_IDS.bhawani.empPriya)!;
+    expect(priyaDecEntry.netPayMinor).toBe(0);
+
+    // Issuing a new advance dated inside already-finalized Dec 2026 allocates automatically to next unfinalized period 2027-01
+    const postFinalAdv = await container.services.payroll.createAdvance(accCtx, {
+      employeeId: DEMO_IDS.bhawani.empRahul,
+      amountMinor: 300000,
+      advanceDate: '2026-12-28',
+      paymentMethod: 'CASH',
+    });
+    expect(postFinalAdv.advanceDate).toBe('2026-12-28');
+    expect(postFinalAdv.applicablePeriod).toBe('2027-01');
+    expect(postFinalAdv.status).toBe('OUTSTANDING');
 
     // Historical immutability: revise salary after finalization -> Dec payslip retains finalized numbers
     await container.services.employee.reviseSalaryPackage(accCtx, DEMO_IDS.bhawani.empRahul, {

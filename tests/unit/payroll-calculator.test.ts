@@ -338,41 +338,66 @@ describe('Fixed 30-Day Salary & Day-Wise Payroll Calculator Unit Tests', () => {
         id: 'adv-active',
         employeeId: 'emp-1',
         currency: 'INR',
-        principalAmountMinor: 1000000n,
-        installmentAmountMinor: 250000n, // ₹2,500
-        remainingBalanceMinor: 500000n,
-        reason: 'Festival advance',
-        status: 'REPAYING',
-        approvedByUserId: 'u-1',
-        approvedAt: new Date(),
-        disbursementRef: 'REF-1',
-        disbursedAt: new Date(),
+        principalAmountMinor: 250000n, // ₹2,500 full one-shot deduction
+        remainingBalanceMinor: 250000n,
+        advanceDate: asLocalDate('2026-12-10'),
+        applicableYear: 2026,
+        applicableMonth: 12,
+        paymentMethod: 'BANK_TRANSFER',
+        referenceNumber: 'REF-1',
+        remarks: 'Festival advance',
+        status: 'ISSUED',
+        issuedByUserId: 'u-1',
+        deductedAt: null,
         version: 1,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: new Date('2026-12-10T09:00:00Z'),
+        updatedAt: new Date('2026-12-10T09:00:00Z'),
       },
       {
         id: 'adv-dup',
         employeeId: 'emp-1',
         currency: 'INR',
         principalAmountMinor: 400000n,
-        installmentAmountMinor: 200000n,
         remainingBalanceMinor: 400000n,
-        reason: 'Already deducted advance',
-        status: 'DISBURSED',
-        approvedByUserId: 'u-1',
-        approvedAt: new Date(),
-        disbursedAt: new Date(),
-        disbursementRef: 'REF-2',
+        advanceDate: asLocalDate('2026-12-11'),
+        applicableYear: 2026,
+        applicableMonth: 12,
+        paymentMethod: 'CASH',
+        referenceNumber: 'REF-2',
+        remarks: 'Already deducted advance',
+        status: 'ISSUED',
+        issuedByUserId: 'u-1',
+        deductedAt: null,
         version: 1,
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: new Date('2026-12-11T09:00:00Z'),
+        updatedAt: new Date('2026-12-11T09:00:00Z'),
+      },
+      {
+        id: 'adv-future-jan',
+        employeeId: 'emp-1',
+        currency: 'INR',
+        principalAmountMinor: 300000n,
+        remainingBalanceMinor: 300000n,
+        advanceDate: asLocalDate('2027-01-05'),
+        applicableYear: 2027,
+        applicableMonth: 1,
+        paymentMethod: 'UPI',
+        referenceNumber: 'UPI-JAN',
+        remarks: 'January advance',
+        status: 'ISSUED',
+        issuedByUserId: 'u-1',
+        deductedAt: null,
+        version: 1,
+        createdAt: new Date('2027-01-05T09:00:00Z'),
+        updatedAt: new Date('2027-01-05T09:00:00Z'),
       },
     ];
 
     let seq = 1;
     const calc = calculateEmployeePayrollEntry({
       payrollEntryId: 'entry-1',
+      runYear: 2026,
+      runMonth: 12,
       employee: emp,
       salaryPackage: pkg30kWithPf, // ₹30,000 -> ₹1,000/day
       componentsById: components,
@@ -393,14 +418,105 @@ describe('Fixed 30-Day Salary & Day-Wise Payroll Calculator Unit Tests', () => {
     expect(calc.bonusMinor).toBe(500000n);
     expect(calc.grossEarningsMinor).toBe(2950000n); // 24,500 + 5,000 bonus
 
-    // Deductions = PF (200,000) + Canteen (20,000) + Advance (250,000) = 470,000 paise
+    // Deductions = PF (200,000) + Canteen (20,000) + Full Dec Advance (250,000) = 470,000 paise; Jan advance skipped
     expect(calc.advanceDeductedMinor).toBe(250000n);
     expect(calc.otherDeductionsMinor).toBe(220000n);
     expect(calc.totalDeductionsMinor).toBe(470000n);
     expect(calc.warnings).toContain('Skipped duplicate advance deduction for adv-dup.');
+    expect(calc.advancePlans).toEqual([{ advanceId: 'adv-active', amountMinor: 250000n }]);
 
     // Strict identity: Net Payable = Gross Earnings - Total Deductions
     expect(calc.netPayMinor).toBe(2480000n);
+  });
+
+  it('deducts entire advance in one go (₹15,000 - ₹5,000 = ₹10,000) and caps partial deduction without negative salary', () => {
+    const pkg15k = flatPkg(1500000n);
+    const bounds = buildPeriodBounds(2026, 12);
+    const dates = enumeratePeriodDates(bounds.periodStart, bounds.periodEnd);
+
+    const summary30 = summarizeAttendanceForPayroll({
+      periodDates: dates,
+      joiningDate: emp.joiningDate,
+      terminationDate: null,
+      records: dates.slice(0, 30).map((d) => attRec(d, 'PRESENT')),
+      paidLeaveRequestIds: new Set(),
+      weeklyOffDays: [],
+      holidayDates: new Set(),
+      policy: basePolicy,
+    });
+
+    const adv5k: EmployeeAdvance = {
+      id: 'adv-5k',
+      employeeId: 'emp-1',
+      currency: 'INR',
+      principalAmountMinor: 500000n,
+      remainingBalanceMinor: 500000n,
+      advanceDate: asLocalDate('2026-12-12'),
+      applicableYear: 2026,
+      applicableMonth: 12,
+      paymentMethod: 'CASH',
+      referenceNumber: null,
+      remarks: 'Full December advance',
+      status: 'ISSUED',
+      issuedByUserId: 'u-1',
+      deductedAt: null,
+      version: 1,
+      createdAt: new Date('2026-12-12T08:00:00Z'),
+      updatedAt: new Date('2026-12-12T08:00:00Z'),
+    };
+
+    let seq = 1;
+    const fullCalc = calculateEmployeePayrollEntry({
+      payrollEntryId: 'entry-full',
+      runYear: 2026,
+      runMonth: 12,
+      employee: emp,
+      salaryPackage: pkg15k,
+      componentsById: components,
+      policy: basePolicy,
+      attendance: summary30,
+      eligibleAdvances: [adv5k],
+      alreadyDeductedAdvanceIds: new Set(),
+      generateId: () => `full-${seq++}`,
+    });
+    expect(fullCalc.dailySalaryMinor).toBe(50000n);
+    expect(fullCalc.attendanceSalaryMinor).toBe(1500000n);
+    expect(fullCalc.advanceDeductedMinor).toBe(500000n);
+    expect(fullCalc.netPayMinor).toBe(1000000n); // ₹10,000 net payable
+    expect(
+      fullCalc.lineItems.some((li) => li.code === 'ADV_REC' && li.name.includes('2026-12-12')),
+    ).toBe(true);
+
+    // Insufficient salary case: 6 present days * ₹500 = ₹3,000 salary, ₹5,000 advance -> deduct ₹3,000, net ₹0
+    const summary6 = summarizeAttendanceForPayroll({
+      periodDates: dates,
+      joiningDate: emp.joiningDate,
+      terminationDate: null,
+      records: dates.slice(0, 6).map((d) => attRec(d, 'PRESENT')),
+      paidLeaveRequestIds: new Set(),
+      weeklyOffDays: [],
+      holidayDates: new Set(),
+      policy: basePolicy,
+    });
+
+    const partialCalc = calculateEmployeePayrollEntry({
+      payrollEntryId: 'entry-partial',
+      runYear: 2026,
+      runMonth: 12,
+      employee: emp,
+      salaryPackage: pkg15k,
+      componentsById: components,
+      policy: basePolicy,
+      attendance: summary6,
+      eligibleAdvances: [adv5k],
+      alreadyDeductedAdvanceIds: new Set(),
+      generateId: () => `part-${seq++}`,
+    });
+    expect(partialCalc.attendanceSalaryMinor).toBe(300000n);
+    expect(partialCalc.advanceDeductedMinor).toBe(300000n);
+    expect(partialCalc.netPayMinor).toBe(0n); // Never negative!
+    expect(partialCalc.advancePlans).toEqual([{ advanceId: 'adv-5k', amountMinor: 300000n }]);
+    expect(partialCalc.warnings.some((w) => w.includes('carrying forward 2000.00'))).toBe(true);
   });
 
   it('derives PENDING, PARTIAL, and PAID settlement statuses and generates valid PDF binary slips', () => {

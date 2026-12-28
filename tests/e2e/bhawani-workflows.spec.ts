@@ -252,4 +252,47 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
 
     await signOut(page);
   });
+
+  test('ADMIN issues full advance with mandatory Advance Date (no installments) and verifies Payroll Register deduction', async ({
+    page,
+  }) => {
+    await signInWithCredentials(page, 'admin@bhawaniauto.local', 'Admin#2026!', /\/admin/);
+    await page.getByRole('tab', { name: /Payroll/i }).click();
+
+    await expect(page.getByText('Employee Salary Advances (Month-Wise)')).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await page.getByRole('button', { name: /Issue Advance/i }).click();
+    await expect(page.getByRole('heading', { name: 'Issue Employee Salary Advance' })).toBeVisible();
+    await expect(page.getByLabel(/Installment/i)).toHaveCount(0);
+
+    await page.getByLabel('Employee', { exact: true }).click();
+    await page.getByRole('option', { name: /Rahul Sharma/i }).click();
+    await page.getByLabel(/Advance Amount/i).fill('5000');
+    await page.getByLabel('Advance Date', { exact: true }).fill('2026-12-18');
+    await page.getByLabel('Payment Method', { exact: true }).click();
+    await page.getByRole('option', { name: 'UPI' }).click();
+    await page.getByLabel(/Reference Number/i).fill('UPI-E2E-1218');
+    await page.getByLabel(/Remarks/i).fill('Workshop emergency advance');
+
+    await page.getByRole('dialog').getByRole('button', { name: /Issue Advance/i }).click();
+    await expect(page.getByText('UPI-E2E-1218')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('2026-12-18')).toBeVisible();
+
+    // Generate December 2026 payroll preview & inspect Register columns + full deduction
+    await page.getByRole('button', { name: /Generate & Preview Payroll/i }).click();
+    await expect(page.getByText(/Payroll Register · 2026-12/i)).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole('columnheader', { name: 'Monthly Salary' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Daily Salary (/30)' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Total Advance Deduction' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Remaining Balance' })).toBeVisible();
+
+    // Rahul had seeded ₹5,000 (Dec 10) + issued ₹5,000 (Dec 18) = ₹10,000 full advance deduction
+    const registerTable = page.getByRole('table').filter({ hasText: 'Total Advance Deduction' });
+    const rahulRow = registerTable.locator('tr', { hasText: 'Rahul Sharma' });
+    await expect(rahulRow).toContainText('10,000.00');
+
+    await signOut(page);
+  });
 });

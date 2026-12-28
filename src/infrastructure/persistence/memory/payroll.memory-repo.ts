@@ -249,7 +249,11 @@ export class InMemoryPayrollRepository implements PayrollRepository {
   ): Promise<PaginatedResult<EmployeeAdvance>> {
     const filtered = Array.from(this.store.employeeAdvances.values())
       .filter((a) => (filter.employeeId ? a.employeeId === filter.employeeId : true))
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      .sort(
+        (a, b) =>
+          b.advanceDate.localeCompare(a.advanceDate) ||
+          b.createdAt.getTime() - a.createdAt.getTime(),
+      );
 
     const start = (pagination.page - 1) * pagination.pageSize;
     return buildPaginatedResult(

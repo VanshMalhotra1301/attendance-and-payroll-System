@@ -31,6 +31,10 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     path.join(root, 'prisma/migrations/0008_tab_session_idle_timeout/migration.sql'),
     'utf8',
   );
+  const migration0009 = fs.readFileSync(
+    path.join(root, 'prisma/migrations/0009_advance_full_deduction_no_installments/migration.sql'),
+    'utf8',
+  );
 
   it('includes single-organisation models, strictly 3-role enum, fixed-30 payroll decimals & removes shifts cleanly', () => {
     const requiredModels = [
@@ -90,6 +94,12 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     expect(migration0006).toContain(`CREATE TYPE "OrgRole_new" AS ENUM ('OWNER', 'ADMIN', 'EMPLOYEE')`);
     expect(migration0007).toContain('DROP CONSTRAINT IF EXISTS "activity_logs_actorUserId_fkey"');
     expect(migration0008).toContain('sessionIdleTimeoutMinutes');
+    expect(migration0009).toContain('DROP COLUMN IF EXISTS "installmentAmountMinor"');
+    expect(migration0009).toContain("'PARTIALLY_RECOVERED'");
+    expect(schemaText).toContain('advanceDate');
+    expect(schemaText).toContain('applicableYear');
+    expect(schemaText).toContain('PARTIALLY_RECOVERED');
+    expect(schemaText).not.toContain('installmentAmountMinor');
     expect(schemaText).toContain('sessionIdleTimeoutMinutes');
     expect(schemaText).not.toContain('@relation("ActivityActor"');
     expect(schemaText).toContain('enum DocumentCategory {');
