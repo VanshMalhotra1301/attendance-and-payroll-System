@@ -559,6 +559,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
           body: JSON.stringify({
             payrollEntryId: entryWithBalance.id,
             amountMinor: 1000,
+            paymentDate: '2026-12-20',
             paymentMethod: 'BANK_TRANSFER',
             idempotencyKey: idemKey,
           }),
@@ -571,6 +572,7 @@ describe('Multi-User Concurrency, Session Isolation, RBAC & DB Optimization', ()
           body: JSON.stringify({
             payrollEntryId: entryWithBalance.id,
             amountMinor: 1000,
+            paymentDate: '2026-12-20',
             paymentMethod: 'BANK_TRANSFER',
             idempotencyKey: idemKey,
           }),

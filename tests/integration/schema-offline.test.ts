@@ -35,6 +35,10 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     path.join(root, 'prisma/migrations/0009_advance_full_deduction_no_installments/migration.sql'),
     'utf8',
   );
+  const migration0010 = fs.readFileSync(
+    path.join(root, 'prisma/migrations/0010_partial_salary_payment_date_remarks/migration.sql'),
+    'utf8',
+  );
 
   it('includes single-organisation models, strictly 3-role enum, fixed-30 payroll decimals & removes shifts cleanly', () => {
     const requiredModels = [
@@ -96,6 +100,8 @@ describe('Prisma Schema, Single-Org Migrations & Security Triggers', () => {
     expect(migration0008).toContain('sessionIdleTimeoutMinutes');
     expect(migration0009).toContain('DROP COLUMN IF EXISTS "installmentAmountMinor"');
     expect(migration0009).toContain("'PARTIALLY_RECOVERED'");
+    expect(migration0010).toContain('ADD COLUMN IF NOT EXISTS "paymentDate" DATE');
+    expect(migration0010).toContain('ADD COLUMN IF NOT EXISTS "remarks" TEXT');
     expect(schemaText).toContain('advanceDate');
     expect(schemaText).toContain('applicableYear');
     expect(schemaText).toContain('PARTIALLY_RECOVERED');

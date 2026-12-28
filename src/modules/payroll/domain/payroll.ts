@@ -160,9 +160,11 @@ export interface SalaryPayment {
   readonly employeeId: string;
   readonly currency: string;
   readonly amountMinor: bigint;
+  readonly paymentDate: LocalDateString;
   readonly paymentMethod: PaymentMethod;
   readonly status: SalaryPaymentStatus;
   readonly referenceNumber: string | null;
+  readonly remarks: string | null;
   readonly paidAt: Date | null;
   readonly failureReason: string | null;
   readonly processedByUserId: string | null;

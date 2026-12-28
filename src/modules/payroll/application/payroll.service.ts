@@ -359,7 +359,7 @@ export class PayrollService {
     return {
       run: this.toRunDto(run, totalPaidForRun, policy),
       entries: entryDtos,
-      payments: payments.map((p) => this.toPaymentDto(p, empMap.get(p.employeeId))),
+      payments: payments.map((p) => this.toPaymentDto(p, empMap.get(p.employeeId), run)),
     };
   }
 
@@ -1271,99 +1271,130 @@ export class PayrollService {
   ): Promise<SalaryPaymentDto> {
     authorizePermission(ctx, 'payroll:payments:manage', 'Only Owner or Admin may record salary payments.');
 
-    const trimmedIdem = input.idempotencyKey?.trim();
-    if (trimmedIdem) {
-      const existingPayment = await this.payrollRepo.findSalaryPaymentByIdempotencyKey(
-        ctx,
-        trimmedIdem,
-      );
-      if (existingPayment) {
-        const emp = await this.employeeRepo.findById(ctx, existingPayment.employeeId);
-        return this.toPaymentDto(existingPayment, emp ?? undefined);
-      }
-    }
-
-    const entry = await this.payrollRepo.findEntryById(ctx, input.payrollEntryId);
-    if (!entry) {
-      throw new AppError('NOT_FOUND', 'Payroll entry not found.');
-    }
-
-    const run = await this.payrollRepo.findRunById(ctx, entry.payrollRunId);
-    if (!run) {
-      throw new AppError('NOT_FOUND', 'Parent payroll run not found.');
-    }
-    if (run.status !== 'FINALIZED' && run.status !== 'PAID') {
-      throw new AppError(
-        'BUSINESS_RULE_VIOLATION',
-        'Salary payments can only be recorded after payroll finalization.',
-      );
-    }
-
-    const [existingRunPayments, emp] = await Promise.all([
-      this.payrollRepo.listSalaryPayments(ctx, { payrollRunId: run.id }),
-      this.employeeRepo.findById(ctx, entry.employeeId),
-    ]);
-
-    const paidOnEntry = existingRunPayments
-      .filter((p) => p.payrollEntryId === entry.id && p.status === 'PAID')
-      .reduce((s, p) => s + p.amountMinor, 0n);
-
-    const remainingEntry = entry.netPayMinor - paidOnEntry;
-    if (remainingEntry <= 0n) {
-      throw new AppError('CONFLICT', 'This salary entry is already paid in full.');
-    }
-
-    const payAmount =
-      input.amountMinor !== undefined ? BigInt(input.amountMinor) : remainingEntry;
-    if (payAmount <= 0n || payAmount > remainingEntry) {
-      throw new AppError(
-        'BUSINESS_RULE_VIOLATION',
-        `Payment amount (${Number(payAmount)}) exceeds remaining unpaid net salary (${Number(remainingEntry)}).`,
-      );
-    }
-
+    const paymentDate = asLocalDate(input.paymentDate);
+    const trimmedIdem = input.idempotencyKey?.trim() || null;
+    const referenceNumber = input.referenceNumber?.trim() || null;
+    const remarks = input.remarks?.trim() || null;
     const now = this.clock.now();
-    const paidAt = input.paidAt ? new Date(input.paidAt) : now;
-    const payment: SalaryPayment = {
-      id: this.ids.nextId(),
-      payrollRunId: run.id,
-      payrollEntryId: entry.id,
-      employeeId: entry.employeeId,
-      currency: run.currency,
-      amountMinor: payAmount,
-      paymentMethod: input.paymentMethod,
-      status: 'PAID',
-      referenceNumber: input.referenceNumber,
-      paidAt,
-      failureReason: null,
-      processedByUserId: ctx.actorUserId,
-      idempotencyKey: trimmedIdem ?? null,
-      version: 1,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const paidAt = input.paidAt ? new Date(input.paidAt) : new Date(`${paymentDate}T12:00:00.000Z`);
 
-    const totalRunPaidAfter =
-      existingRunPayments
-        .filter((p) => p.status === 'PAID')
-        .reduce((s, p) => s + p.amountMinor, 0n) + payAmount;
-
-    await this.uow.runInOrgTransaction(ctx, async (tx) => {
-      await this.payrollRepo.saveSalaryPayment(ctx, payment, undefined, tx);
-
-      if (totalRunPaidAfter >= run.totalNetMinor && run.status === 'FINALIZED') {
-        await this.payrollRepo.saveRun(
+    const result = await this.uow.runInOrgTransaction(ctx, async (tx) => {
+      if (trimmedIdem) {
+        const existingPayment = await this.payrollRepo.findSalaryPaymentByIdempotencyKey(
           ctx,
-          {
-            ...run,
-            status: 'PAID',
-            paidAt,
-            version: run.version + 1,
-            updatedAt: now,
-          },
-          run.version,
+          trimmedIdem,
           tx,
         );
+        if (existingPayment) {
+          const [emp, existingRun] = await Promise.all([
+            this.employeeRepo.findById(ctx, existingPayment.employeeId),
+            this.payrollRepo.findRunById(ctx, existingPayment.payrollRunId, tx),
+          ]);
+          return {
+            payment: existingPayment,
+            emp: emp ?? undefined,
+            run: existingRun ?? undefined,
+          };
+        }
+      }
+
+      const entry = await this.payrollRepo.findEntryById(ctx, input.payrollEntryId, tx);
+      if (!entry) {
+        throw new AppError('NOT_FOUND', 'Payroll entry not found.');
+      }
+
+      // Serialize concurrent payments targeting the same payroll entry row inside the DB transaction
+      await this.payrollRepo.lockEntryForPayment(ctx, entry.id, tx);
+
+      const run = await this.payrollRepo.findRunById(ctx, entry.payrollRunId, tx);
+      if (!run) {
+        throw new AppError('NOT_FOUND', 'Parent payroll run not found.');
+      }
+      if (run.status !== 'FINALIZED' && run.status !== 'PAID') {
+        throw new AppError(
+          'BUSINESS_RULE_VIOLATION',
+          'Salary payments can only be recorded after payroll finalization.',
+        );
+      }
+
+      const [existingRunPayments, emp] = await Promise.all([
+        this.payrollRepo.listSalaryPayments(ctx, { payrollRunId: run.id }, tx),
+        this.employeeRepo.findById(ctx, entry.employeeId),
+      ]);
+
+      const paidOnEntry = existingRunPayments
+        .filter((p) => p.payrollEntryId === entry.id && p.status === 'PAID')
+        .reduce((s, p) => s + p.amountMinor, 0n);
+
+      const remainingEntry = entry.netPayMinor - paidOnEntry;
+      if (remainingEntry <= 0n) {
+        throw new AppError('CONFLICT', 'This salary entry is already paid in full.');
+      }
+
+      const payAmount = BigInt(input.amountMinor);
+      if (payAmount <= 0n) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          'Salary payment amount must be greater than zero.',
+        );
+      }
+      if (payAmount > remainingEntry) {
+        throw new AppError(
+          'BUSINESS_RULE_VIOLATION',
+          `Payment amount (${(Number(payAmount) / 100).toFixed(2)}) exceeds remaining unpaid salary balance (${(Number(remainingEntry) / 100).toFixed(2)}).`,
+        );
+      }
+
+      const payment: SalaryPayment = {
+        id: this.ids.nextId(),
+        payrollRunId: run.id,
+        payrollEntryId: entry.id,
+        employeeId: entry.employeeId,
+        currency: run.currency,
+        amountMinor: payAmount,
+        paymentDate,
+        paymentMethod: input.paymentMethod,
+        status: 'PAID',
+        referenceNumber,
+        remarks,
+        paidAt,
+        failureReason: null,
+        processedByUserId: ctx.actorUserId,
+        idempotencyKey: trimmedIdem,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const paidAfterEntry = paidOnEntry + payAmount;
+      const remainingAfterEntry = entry.netPayMinor - paidAfterEntry;
+      const totalRunPaidAfter =
+        existingRunPayments
+          .filter((p) => p.status === 'PAID')
+          .reduce((s, p) => s + p.amountMinor, 0n) + payAmount;
+      const entrySettlementStatus = derivePaymentSettlementStatus(
+        entry.netPayMinor,
+        paidAfterEntry,
+        true,
+      );
+      const runSettlementStatus = derivePaymentSettlementStatus(
+        run.totalNetMinor,
+        totalRunPaidAfter,
+        true,
+      );
+
+      await this.payrollRepo.saveSalaryPayment(ctx, payment, undefined, tx);
+
+      let updatedRun = run;
+      if (totalRunPaidAfter >= run.totalNetMinor && run.status === 'FINALIZED') {
+        updatedRun = {
+          ...run,
+          status: 'PAID',
+          paidAt,
+          version: run.version + 1,
+          updatedAt: now,
+        };
+        await this.payrollRepo.saveRun(ctx, updatedRun, run.version, tx);
       }
 
       await this.audit.record(
@@ -1374,21 +1405,19 @@ export class PayrollService {
           entityId: payment.id,
           afterJson: {
             payrollRunId: run.id,
+            period: formatYearMonth(run.year, run.month),
             payrollEntryId: entry.id,
             employeeId: entry.employeeId,
+            paymentDate: payment.paymentDate,
             amountMinor: Number(payAmount),
             paymentMethod: payment.paymentMethod,
             referenceNumber: payment.referenceNumber,
-            entrySettlementStatus: derivePaymentSettlementStatus(
-              entry.netPayMinor,
-              paidOnEntry + payAmount,
-              true,
-            ),
-            runSettlementStatus: derivePaymentSettlementStatus(
-              run.totalNetMinor,
-              totalRunPaidAfter,
-              true,
-            ),
+            remarks: payment.remarks,
+            paidBeforeMinor: Number(paidOnEntry),
+            paidAfterMinor: Number(paidAfterEntry),
+            remainingAfterMinor: Number(remainingAfterEntry),
+            entrySettlementStatus,
+            runSettlementStatus,
           },
         },
         tx,
@@ -1402,24 +1431,27 @@ export class PayrollService {
             amountFormatted: formatMoneyFromMinor(payAmount, run.currency),
             paymentMethod: payment.paymentMethod,
             referenceNumber: payment.referenceNumber,
-            settlementStatus: derivePaymentSettlementStatus(
-              entry.netPayMinor,
-              paidOnEntry + payAmount,
-              true,
-            ),
+            settlementStatus: entrySettlementStatus,
             payrollRunId: run.id,
           },
           tx,
         );
       }
+
+      return { payment, emp: emp ?? undefined, run: updatedRun };
     });
 
-    return this.toPaymentDto(payment, emp ?? undefined);
+    return this.toPaymentDto(result.payment, result.emp, result.run);
   }
 
   async listSalaryPayments(
     ctx: OrgContext,
-    filter?: { readonly payrollRunId?: string; readonly employeeId?: string },
+    filter?: {
+      readonly payrollRunId?: string;
+      readonly employeeId?: string;
+      readonly year?: number;
+      readonly month?: number;
+    },
   ): Promise<readonly SalaryPaymentDto[]> {
     const canReadAll = hasPermission(ctx, 'payroll:payments:manage') || hasPermission(ctx, 'payroll:read_all');
     if (!canReadAll && filter?.employeeId && filter.employeeId !== ctx.employeeId) {
@@ -1427,16 +1459,26 @@ export class PayrollService {
     }
     const effectiveEmployeeId = canReadAll ? filter?.employeeId : (ctx.employeeId ?? '__none__');
 
-    const [payments, employeesPage] = await Promise.all([
+    const [payments, employeesPage, runsPage] = await Promise.all([
       this.payrollRepo.listSalaryPayments(ctx, {
         payrollRunId: filter?.payrollRunId,
         employeeId: effectiveEmployeeId,
       }),
       this.employeeRepo.list(ctx, { includeArchived: true }, { page: 1, pageSize: 1000 }),
+      this.payrollRepo.listRuns(ctx, { page: 1, pageSize: 200 }),
     ]);
 
     const empMap = new Map(employeesPage.items.map((e) => [e.id, e]));
-    return payments.map((p) => this.toPaymentDto(p, empMap.get(p.employeeId)));
+    const runMap = new Map(runsPage.items.map((r) => [r.id, r]));
+
+    return payments
+      .filter((p) => {
+        const run = runMap.get(p.payrollRunId);
+        if (filter?.year !== undefined && run && run.year !== filter.year) return false;
+        if (filter?.month !== undefined && run && run.month !== filter.month) return false;
+        return true;
+      })
+      .map((p) => this.toPaymentDto(p, empMap.get(p.employeeId), runMap.get(p.payrollRunId)));
   }
 
   async listSalaryPaymentsForRun(
@@ -1777,7 +1819,11 @@ export class PayrollService {
     };
   }
 
-  private toPaymentDto(p: SalaryPayment, employee?: Employee): SalaryPaymentDto {
+  private toPaymentDto(p: SalaryPayment, employee?: Employee, run?: PayrollRun): SalaryPaymentDto {
+    const fallbackYear = Number(p.paymentDate.slice(0, 4));
+    const fallbackMonth = Number(p.paymentDate.slice(5, 7));
+    const year = run?.year ?? fallbackYear;
+    const month = run?.month ?? fallbackMonth;
     return {
       id: p.id,
       payrollRunId: p.payrollRunId,
@@ -1785,11 +1831,16 @@ export class PayrollService {
       employeeId: p.employeeId,
       employeeCode: employee?.employeeCode,
       employeeName: employee ? `${employee.firstName} ${employee.lastName}`.trim() : undefined,
+      year,
+      month,
+      period: formatYearMonth(year, month),
       currency: p.currency,
       amountMinor: Number(p.amountMinor),
+      paymentDate: p.paymentDate,
       paymentMethod: p.paymentMethod,
       status: p.status,
       referenceNumber: p.referenceNumber,
+      remarks: p.remarks,
       paidAt: p.paidAt?.toISOString() ?? null,
       version: p.version,
     };

@@ -127,6 +127,7 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
     props.initialPolicies.find((p) => p.isDefault)?.id ?? props.initialPolicies[0]?.id ?? '',
   );
   const [generatingRun, setGeneratingRun] = useState(false);
+  const [transitioningRun, setTransitioningRun] = useState(false);
 
   // Policy edit modal (Fixed 30-Day Basis)
   const activePolicy = policies.find((p) => p.isDefault) ?? policies[0] ?? null;
@@ -163,11 +164,19 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
   const [adjMajor, setAdjMajor] = useState('2500');
   const [adjNotes, setAdjNotes] = useState('');
 
-  // Record Payment modal (Partial or Full)
+  // Record Payment modal (Partial or Full, with Mandatory Payment Date & Optional Reference/Remarks)
   const [payEntry, setPayEntry] = useState<PayrollEntryDto | null>(null);
   const [payMajor, setPayMajor] = useState('');
-  const [payMethod, setPayMethod] = useState<'BANK_TRANSFER' | 'NEFT_RTGS' | 'ACH' | 'CASH' | 'CHEQUE'>('BANK_TRANSFER');
+  const [payDate, setPayDate] = useState('');
+  const [payMethod, setPayMethod] = useState<'CASH' | 'BANK_TRANSFER' | 'UPI' | 'NEFT_RTGS' | 'ACH' | 'CHEQUE'>('BANK_TRANSFER');
   const [payRef, setPayRef] = useState('');
+  const [payRemarks, setPayRemarks] = useState('');
+  const [payIdemKey, setPayIdemKey] = useState('');
+  const [submittingPayment, setSubmittingPayment] = useState(false);
+
+  // Payment History / Ledger Filters (Employee-wise & Month-wise)
+  const [payEmpFilter, setPayEmpFilter] = useState<string>('ALL');
+  const [payMonthFilter, setPayMonthFilter] = useState<string>('ALL');
 
   // Advance creation modal (Mandatory Advance Date, Full Recovery — No Installments)
   const [advOpen, setAdvOpen] = useState(false);
@@ -260,39 +269,44 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
     run: PayrollRunDto,
     action: 'calculate' | 'review' | 'approve' | 'finalize' | 'void',
   ) {
-    const body =
-      action === 'void'
-        ? { expectedVersion: run.version, voidReason: 'Voided by admin before payout' }
-        : { expectedVersion: run.version, acknowledgeWarnings: true };
+    setTransitioningRun(true);
+    try {
+      const body =
+        action === 'void'
+          ? { expectedVersion: run.version, voidReason: 'Voided by admin before payout' }
+          : { expectedVersion: run.version, acknowledgeWarnings: true };
 
-    const res = await fetch(`/api/v1/payroll/runs/${run.id}/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const json = (await res.json()) as {
-      data?: PayrollRunDetailDto;
-      error?: { message: string };
-    };
-    if (!res.ok || !json.data) {
-      toast({
-        title: `Action "${action}" failed`,
-        description: json.error?.message ?? 'Could not update payroll run.',
-        variant: 'error',
+      const res = await fetch(`/api/v1/payroll/runs/${run.id}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
       });
-      return;
+      const json = (await res.json()) as {
+        data?: PayrollRunDetailDto;
+        error?: { message: string };
+      };
+      if (!res.ok || !json.data) {
+        toast({
+          title: `Action "${action}" failed`,
+          description: json.error?.message ?? 'Could not update payroll run.',
+          variant: 'error',
+        });
+        return;
+      }
+      setActiveDetail(json.data);
+      toast({
+        title: `Payroll ${json.data.run.status}`,
+        description:
+          action === 'finalize'
+            ? 'Snapshot locked and immutable payslips generated.'
+            : `Run transitioned to ${json.data.run.status}.`,
+        variant: 'success',
+      });
+      await syncLists();
+      props.onRefreshAuditLogs?.();
+    } finally {
+      setTransitioningRun(false);
     }
-    setActiveDetail(json.data);
-    toast({
-      title: `Payroll ${json.data.run.status}`,
-      description:
-        action === 'finalize'
-          ? 'Snapshot locked and immutable payslips generated.'
-          : `Run transitioned to ${json.data.run.status}.`,
-      variant: 'success',
-    });
-    await syncLists();
-    props.onRefreshAuditLogs?.();
   }
 
   async function handleSavePolicy(e: FormEvent) {
@@ -381,36 +395,73 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
   async function handleRecordPayment(e: FormEvent) {
     e.preventDefault();
     if (!payEntry) return;
-    const amountMinor = payMajor.trim() ? Math.round(Number(payMajor) * 100) : undefined;
-    const res = await fetch('/api/v1/payroll/payments', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Idempotency-Key': `pay_${payEntry.id}_${Date.now()}`,
-      },
-      body: JSON.stringify({
-        payrollEntryId: payEntry.id,
-        amountMinor,
-        paymentMethod: payMethod,
-        referenceNumber: payRef,
-      }),
-    });
-    const json = (await res.json()) as { data?: SalaryPaymentDto; error?: { message: string } };
-    if (!res.ok || !json.data) {
-      toast({ title: 'Payment failed', description: json.error?.message, variant: 'error' });
+    if (!payDate) {
+      toast({
+        title: 'Payment Date Required',
+        description: 'Please select the salary payment date.',
+        variant: 'error',
+      });
       return;
     }
-    toast({
-      title: 'Salary payment recorded',
-      description: `${formatMoneyMinorClient(json.data.amountMinor, json.data.currency)} (${json.data.referenceNumber})`,
-      variant: 'success',
-    });
-    const runId = payEntry.payrollRunId;
-    setPayEntry(null);
-    setPayRef('');
-    await syncLists();
-    await openRunDetail(runId);
-    props.onRefreshAuditLogs?.();
+    const amountMinor = Math.round(Number(payMajor) * 100);
+    if (!Number.isFinite(amountMinor) || amountMinor <= 0) {
+      toast({
+        title: 'Invalid Amount',
+        description: 'Payment amount must be greater than zero.',
+        variant: 'error',
+      });
+      return;
+    }
+    if (amountMinor > payEntry.remainingAmountMinor) {
+      toast({
+        title: 'Exceeds Remaining Balance',
+        description: `Amount cannot exceed ${formatMoneyMinorClient(payEntry.remainingAmountMinor, activeDetail?.run.currency ?? props.currency)}.`,
+        variant: 'error',
+      });
+      return;
+    }
+
+    setSubmittingPayment(true);
+    try {
+      const idemKey = payIdemKey || `pay_${payEntry.id}_${payEntry.paidAmountMinor}_${amountMinor}`;
+      const res = await fetch('/api/v1/payroll/payments', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idemKey,
+        },
+        body: JSON.stringify({
+          payrollEntryId: payEntry.id,
+          amountMinor,
+          paymentDate: payDate,
+          paymentMethod: payMethod,
+          referenceNumber: payRef.trim() || undefined,
+          remarks: payRemarks.trim() || undefined,
+          idempotencyKey: idemKey,
+        }),
+      });
+      const json = (await res.json()) as { data?: SalaryPaymentDto; error?: { message: string } };
+      if (!res.ok || !json.data) {
+        toast({ title: 'Payment failed', description: json.error?.message, variant: 'error' });
+        return;
+      }
+      toast({
+        title: 'Salary payment recorded',
+        description: `${formatMoneyMinorClient(json.data.amountMinor, json.data.currency)} on ${json.data.paymentDate} (${formatPaymentMethodLabel(json.data.paymentMethod)})`,
+        variant: 'success',
+      });
+      const runId = payEntry.payrollRunId;
+      setPayEntry(null);
+      setPayDate('');
+      setPayRef('');
+      setPayRemarks('');
+      setPayIdemKey('');
+      await syncLists();
+      await openRunDetail(runId);
+      props.onRefreshAuditLogs?.();
+    } finally {
+      setSubmittingPayment(false);
+    }
   }
 
   async function handleCreateAdvance(e: FormEvent) {
@@ -718,20 +769,37 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                   activeDetail.run.status === 'CALCULATED' ||
                   activeDetail.run.status === 'UNDER_REVIEW') && (
                   <>
-                    <Button size="sm" variant="outline" onClick={() => void runAction(activeDetail.run, 'calculate')} className="gap-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={transitioningRun}
+                      onClick={() => void runAction(activeDetail.run, 'calculate')}
+                      className="gap-1"
+                    >
                       <RefreshCw className="h-3.5 w-3.5" />
                       Recalculate
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => void runAction(activeDetail.run, 'approve')} className="gap-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={transitioningRun}
+                      onClick={() => void runAction(activeDetail.run, 'approve')}
+                      className="gap-1"
+                    >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       Approve Run
                     </Button>
                   </>
                 )}
                 {activeDetail.run.status === 'APPROVED' && (
-                  <Button size="sm" onClick={() => void runAction(activeDetail.run, 'finalize')} className="gap-1">
+                  <Button
+                    size="sm"
+                    disabled={transitioningRun}
+                    onClick={() => void runAction(activeDetail.run, 'finalize')}
+                    className="gap-1"
+                  >
                     <Lock className="h-3.5 w-3.5" />
-                    Finalize &amp; Issue Slips
+                    {transitioningRun ? 'Finalizing...' : 'Finalize & Issue Slips'}
                   </Button>
                 )}
               </div>
@@ -757,8 +825,11 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
               </TableHeader>
               <TableBody>
                 {activeDetail.entries.map((entry) => {
-                  const locked =
-                    activeDetail.run.status === 'APPROVED' ||
+                  const canAdjust =
+                    activeDetail.run.status === 'DRAFT' ||
+                    activeDetail.run.status === 'CALCULATED' ||
+                    activeDetail.run.status === 'UNDER_REVIEW';
+                  const canPay =
                     activeDetail.run.status === 'FINALIZED' ||
                     activeDetail.run.status === 'PAID';
                   return (
@@ -809,7 +880,7 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                         </div>
                       </TableCell>
                       <TableCell className="text-right">
-                        {!locked ? (
+                        {canAdjust ? (
                           <Button
                             size="sm"
                             variant="outline"
@@ -822,13 +893,22 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                           >
                             + Bonus / Deduct
                           </Button>
+                        ) : !canPay ? (
+                          <span className="text-xs text-muted-foreground">Finalize to Pay</span>
                         ) : entry.remainingAmountMinor > 0 ? (
                           <Button
                             size="sm"
                             onClick={() => {
                               setPayEntry(entry);
                               setPayMajor((entry.remainingAmountMinor / 100).toFixed(2));
-                              setPayRef(`TXN-${Date.now().toString().slice(-6)}`);
+                              setPayDate('');
+                              setPayRef('');
+                              setPayRemarks('');
+                              setPayIdemKey(
+                                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                                  ? crypto.randomUUID()
+                                  : `pay_${entry.id}_${Date.now()}`,
+                              );
                             }}
                             className="gap-1"
                           >
@@ -1030,83 +1110,203 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
         </CardContent>
       </Card>
 
-      {/* Issued Payslips & Salary Payments */}
+      {/* Issued Payslips */}
       <Card>
-          <CardHeader>
-            <CardTitle>Issued Payslips &amp; Salary Payments</CardTitle>
-            <CardDescription>Immutable snapshots with PDF downloads &amp; payment ledger</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {payslips.length === 0 ? (
-              <EmptyState title="No finalized payslips" description="Finalize an approved payroll run to issue slips." />
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Slip #</TableHead>
-                    <TableHead>Employee</TableHead>
-                    <TableHead>Net Pay</TableHead>
-                    <TableHead>Payout</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+        <CardHeader>
+          <CardTitle>Issued Payslips</CardTitle>
+          <CardDescription>Immutable finalized salary snapshots with PDF downloads</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {payslips.length === 0 ? (
+            <EmptyState title="No finalized payslips" description="Finalize an approved payroll run to issue slips." />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Slip #</TableHead>
+                  <TableHead>Employee</TableHead>
+                  <TableHead>Period</TableHead>
+                  <TableHead className="text-right">Net Pay</TableHead>
+                  <TableHead className="text-right">Paid</TableHead>
+                  <TableHead className="text-right">Balance</TableHead>
+                  <TableHead>Payout Status</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {payslips.map((slip) => (
+                  <TableRow key={slip.id}>
+                    <TableCell className="font-mono text-xs">{slip.payslipNumber}</TableCell>
+                    <TableCell className="text-xs font-medium">{slip.employeeName ?? slip.employeeId}</TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {slip.year}-{String(slip.month).padStart(2, '0')}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums text-xs font-semibold">
+                      {formatMoneyMinorClient(slip.netPayMinor, slip.currency)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums text-xs">
+                      {formatMoneyMinorClient(slip.paidAmountMinor ?? 0, slip.currency)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums text-xs">
+                      {formatMoneyMinorClient(slip.remainingAmountMinor ?? 0, slip.currency)}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={settlementBadgeVariant(slip.paymentStatus ?? 'PENDING')}>
+                        {slip.paymentStatus ?? 'PENDING'}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="inline-flex gap-1">
+                        <Button size="sm" variant="ghost" onClick={() => setViewingSlip(slip)} className="h-7 px-2">
+                          <Eye className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2"
+                          aria-label={`Download PDF ${slip.payslipNumber}`}
+                          onClick={() =>
+                            void downloadAuthenticatedFile(
+                              `/api/v1/payroll/payslips/${slip.id}/pdf`,
+                              `${slip.payslipNumber}.pdf`,
+                            )
+                          }
+                        >
+                          <FileDown className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </TableCell>
                   </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {payslips.map((slip) => (
-                    <TableRow key={slip.id}>
-                      <TableCell className="font-mono text-xs">{slip.payslipNumber}</TableCell>
-                      <TableCell className="text-xs font-medium">{slip.employeeName ?? slip.employeeId}</TableCell>
-                      <TableCell className="tabular-nums text-xs font-semibold">
-                        {formatMoneyMinorClient(slip.netPayMinor, slip.currency)}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={settlementBadgeVariant(slip.paymentStatus ?? 'PENDING')}>
-                          {slip.paymentStatus ?? 'PENDING'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="inline-flex gap-1">
-                          <Button size="sm" variant="ghost" onClick={() => setViewingSlip(slip)} className="h-7 px-2">
-                            <Eye className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2"
-                            aria-label={`Download PDF ${slip.payslipNumber}`}
-                            onClick={() =>
-                              void downloadAuthenticatedFile(
-                                `/api/v1/payroll/payslips/${slip.id}/pdf`,
-                                `${slip.payslipNumber}.pdf`,
-                              )
-                            }
-                          >
-                            <FileDown className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-
-            {payments.length > 0 && (
-              <div className="space-y-1.5 border-t pt-3">
-                <div className="text-xs font-semibold text-muted-foreground">Recent Salary Payment History</div>
-                {payments.slice(0, 6).map((pmt) => (
-                  <div key={pmt.id} className="flex items-center justify-between rounded border px-3 py-1.5 text-xs">
-                    <div>
-                      <span className="font-medium">{pmt.employeeName ?? pmt.employeeId}</span> ·{' '}
-                      <span className="font-mono text-muted-foreground">{pmt.referenceNumber}</span> ({pmt.paymentMethod})
-                    </div>
-                    <span className="font-semibold tabular-nums">
-                      {formatMoneyMinorClient(pmt.amountMinor, pmt.currency)}
-                    </span>
-                  </div>
                 ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Salary Payment History / Ledger (Employee-wise & Month-wise) */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle>Salary Payment History &amp; Ledger</CardTitle>
+              <CardDescription>
+                Every partial and full salary payment recorded against finalized payrolls (separate from advances).
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={payEmpFilter} onValueChange={setPayEmpFilter}>
+                <SelectTrigger className="h-8 w-44 text-xs" aria-label="Filter payments by employee">
+                  <SelectValue placeholder="All Employees" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Employees</SelectItem>
+                  {props.employees.map((e) => (
+                    <SelectItem key={e.id} value={e.id}>
+                      {e.employeeCode} · {e.fullName}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select value={payMonthFilter} onValueChange={setPayMonthFilter}>
+                <SelectTrigger className="h-8 w-40 text-xs" aria-label="Filter payments by month">
+                  <SelectValue placeholder="All Months" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Payroll Months</SelectItem>
+                  {Array.from(new Set(payments.map((p) => p.period)))
+                    .sort()
+                    .reverse()
+                    .map((period) => (
+                      <SelectItem key={period} value={period}>
+                        Month {period}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="overflow-x-auto">
+          {(() => {
+            const filteredPayments = payments.filter(
+              (p) =>
+                (payEmpFilter === 'ALL' || p.employeeId === payEmpFilter) &&
+                (payMonthFilter === 'ALL' || p.period === payMonthFilter),
+            );
+            const totalFilteredPaid = filteredPayments
+              .filter((p) => p.status === 'PAID')
+              .reduce((sum, p) => sum + p.amountMinor, 0);
+
+            if (filteredPayments.length === 0) {
+              return (
+                <EmptyState
+                  title="No salary payments found"
+                  description="Record partial or full payments from a finalized payroll run above."
+                />
+              );
+            }
+
+            return (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between rounded-md border bg-muted/30 px-3 py-2 text-xs">
+                  <span>
+                    Showing <span className="font-semibold">{filteredPayments.length}</span> payment{' '}
+                    {filteredPayments.length === 1 ? 'entry' : 'entries'}
+                  </span>
+                  <span className="font-semibold tabular-nums">
+                    Total Paid: {formatMoneyMinorClient(totalFilteredPaid, props.currency)}
+                  </span>
+                </div>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Payment Date</TableHead>
+                      <TableHead>Employee</TableHead>
+                      <TableHead>Payroll Month</TableHead>
+                      <TableHead className="text-right">Payment Amount</TableHead>
+                      <TableHead>Payment Method</TableHead>
+                      <TableHead>Reference #</TableHead>
+                      <TableHead>Remarks</TableHead>
+                      <TableHead>Status</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredPayments.map((pmt) => (
+                      <TableRow key={pmt.id}>
+                        <TableCell className="tabular-nums text-xs whitespace-nowrap">
+                          {pmt.paymentDate}
+                        </TableCell>
+                        <TableCell className="text-xs font-medium whitespace-nowrap">
+                          {pmt.employeeCode ? `${pmt.employeeCode} · ` : ''}
+                          {pmt.employeeName ?? pmt.employeeId}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs whitespace-nowrap">
+                          {pmt.period}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums text-xs font-semibold whitespace-nowrap">
+                          {formatMoneyMinorClient(pmt.amountMinor, pmt.currency)}
+                        </TableCell>
+                        <TableCell className="text-xs whitespace-nowrap">
+                          {formatPaymentMethodLabel(pmt.paymentMethod)}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground whitespace-nowrap">
+                          {pmt.referenceNumber ?? '—'}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground max-w-[220px] truncate">
+                          {pmt.remarks ?? '—'}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <Badge variant={settlementBadgeVariant(pmt.status)}>{pmt.status}</Badge>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
               </div>
-            )}
-          </CardContent>
+            );
+          })()}
+        </CardContent>
       </Card>
 
       {/* Add Bonus / Deduction Modal */}
@@ -1164,44 +1364,112 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
       </Dialog>
 
       {/* Partial or Full Salary Payment Modal */}
-      <Dialog open={Boolean(payEntry)} onOpenChange={(o) => !o && setPayEntry(null)}>
+      <Dialog open={Boolean(payEntry)} onOpenChange={(o) => !o && !submittingPayment && setPayEntry(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Record Salary Payment ({payEntry?.employeeName})</DialogTitle>
+            <DialogTitle>Record Salary Payment</DialogTitle>
             <DialogDescription>
-              Remaining Net Payable:{' '}
-              {payEntry && activeDetail
-                ? formatMoneyMinorClient(payEntry.remainingAmountMinor, activeDetail.run.currency)
+              {payEntry?.employeeCode ? `${payEntry.employeeCode} · ` : ''}
+              {payEntry?.employeeName} · Payroll Month{' '}
+              {activeDetail
+                ? `${activeDetail.run.year}-${String(activeDetail.run.month).padStart(2, '0')}`
                 : ''}
             </DialogDescription>
           </DialogHeader>
+          {payEntry && activeDetail && (
+            <div className="grid grid-cols-3 gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs tabular-nums">
+              <div>
+                <div className="text-[11px] text-muted-foreground">Finalized Net</div>
+                <div className="font-semibold">
+                  {formatMoneyMinorClient(payEntry.netPayMinor, activeDetail.run.currency)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-muted-foreground">Already Paid</div>
+                <div className="font-semibold">
+                  {formatMoneyMinorClient(payEntry.paidAmountMinor, activeDetail.run.currency)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-muted-foreground">Remaining Balance</div>
+                <div className="font-bold text-primary">
+                  {formatMoneyMinorClient(payEntry.remainingAmountMinor, activeDetail.run.currency)}
+                </div>
+              </div>
+            </div>
+          )}
           <form onSubmit={handleRecordPayment} className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <Label htmlFor="pay-amt">Payment Amount (Partial or Full)</Label>
-                <Input id="pay-amt" type="number" min="0.01" step="0.01" value={payMajor} onChange={(e) => setPayMajor(e.target.value)} required />
+                <Label htmlFor="pay-amt">Payment Amount ({activeDetail?.run.currency ?? props.currency})</Label>
+                <Input
+                  id="pay-amt"
+                  type="number"
+                  min="0.01"
+                  max={payEntry ? (payEntry.remainingAmountMinor / 100).toFixed(2) : undefined}
+                  step="0.01"
+                  value={payMajor}
+                  onChange={(e) => setPayMajor(e.target.value)}
+                  required
+                />
               </div>
               <div className="space-y-1">
-                <Label>Payment Method</Label>
+                <Label htmlFor="pay-date">Payment Date</Label>
+                <Input
+                  id="pay-date"
+                  type="date"
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="pay-method">Payment Method</Label>
                 <Select value={payMethod} onValueChange={(v) => setPayMethod(v as typeof payMethod)}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="pay-method"><SelectValue /></SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="CASH">Cash</SelectItem>
                     <SelectItem value="BANK_TRANSFER">Bank Transfer</SelectItem>
+                    <SelectItem value="UPI">UPI</SelectItem>
                     <SelectItem value="NEFT_RTGS">NEFT / RTGS</SelectItem>
                     <SelectItem value="ACH">ACH</SelectItem>
                     <SelectItem value="CHEQUE">Cheque</SelectItem>
-                    <SelectItem value="CASH">Cash</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
+              <div className="space-y-1">
+                <Label htmlFor="pay-ref">Reference Number (Optional)</Label>
+                <Input
+                  id="pay-ref"
+                  value={payRef}
+                  onChange={(e) => setPayRef(e.target.value)}
+                  placeholder="Optional UTR / UPI / Voucher #"
+                />
+              </div>
             </div>
             <div className="space-y-1">
-              <Label htmlFor="pay-ref">UTR / Transaction Reference #</Label>
-              <Input id="pay-ref" value={payRef} onChange={(e) => setPayRef(e.target.value)} required />
+              <Label htmlFor="pay-remarks">Remarks (Optional)</Label>
+              <Input
+                id="pay-remarks"
+                value={payRemarks}
+                onChange={(e) => setPayRemarks(e.target.value)}
+                placeholder="Optional note (e.g. 1st salary installment)"
+              />
             </div>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setPayEntry(null)}>Cancel</Button>
-              <Button type="submit">Confirm Payment</Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={submittingPayment}
+                onClick={() => setPayEntry(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submittingPayment}>
+                {submittingPayment ? 'Recording Payment...' : 'Confirm Payment'}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>

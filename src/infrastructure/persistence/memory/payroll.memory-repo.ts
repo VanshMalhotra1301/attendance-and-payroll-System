@@ -144,6 +144,10 @@ export class InMemoryPayrollRepository implements PayrollRepository {
     return found ? structuredClone(found) : null;
   }
 
+  async lockEntryForPayment(_ctx: OrgContext, _entryId: string, _tx: TransactionScope): Promise<void> {
+    // In-memory mock repository is single-process ordered
+  }
+
   async saveEntry(_ctx: OrgContext, entry: PayrollEntry): Promise<void> {
     this.store.payrollEntries.set(entry.id, structuredClone(entry));
   }
@@ -216,7 +220,11 @@ export class InMemoryPayrollRepository implements PayrollRepository {
     return Array.from(this.store.salaryPayments.values())
       .filter((p) => (filter.payrollRunId ? p.payrollRunId === filter.payrollRunId : true))
       .filter((p) => (filter.employeeId ? p.employeeId === filter.employeeId : true))
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .sort(
+        (a, b) =>
+          b.paymentDate.localeCompare(a.paymentDate) ||
+          b.createdAt.getTime() - a.createdAt.getTime(),
+      )
       .map((p) => structuredClone(p));
   }
 

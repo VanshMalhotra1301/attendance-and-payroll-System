@@ -18,9 +18,15 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const payrollRunId = searchParams.get('payrollRunId') ?? undefined;
     const employeeId = searchParams.get('employeeId') ?? undefined;
+    const rawYear = searchParams.get('year');
+    const rawMonth = searchParams.get('month');
+    const year = rawYear ? Number(rawYear) : undefined;
+    const month = rawMonth ? Number(rawMonth) : undefined;
     const list = await getContainer().services.payroll.listSalaryPayments(ctx, {
       payrollRunId,
       employeeId,
+      year: year && Number.isInteger(year) ? year : undefined,
+      month: month && Number.isInteger(month) ? month : undefined,
     });
     return okResponse(list, requestId);
   } catch (error) {

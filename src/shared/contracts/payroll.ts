@@ -122,9 +122,13 @@ export type AdjustPayrollEntryRequest = z.infer<typeof AdjustPayrollEntrySchema>
 
 export const RecordSalaryPaymentSchema = z.object({
   payrollEntryId: UuidSchema,
-  amountMinor: NonNegativeMoneyMinorSchema.min(1).optional(),
-  paymentMethod: PaymentMethodSchema.default('BANK_TRANSFER'),
-  referenceNumber: z.string().trim().min(3).max(120),
+  amountMinor: NonNegativeMoneyMinorSchema.min(1, {
+    message: 'Payment amount must be greater than zero.',
+  }),
+  paymentDate: LocalDateSchema,
+  paymentMethod: PaymentMethodSchema,
+  referenceNumber: z.string().trim().max(120).optional(),
+  remarks: z.string().trim().max(500).optional(),
   paidAt: z.string().datetime().optional(),
   idempotencyKey: z.string().trim().max(128).optional(),
 });
@@ -270,11 +274,16 @@ export interface SalaryPaymentDto {
   employeeId: string;
   employeeCode?: string;
   employeeName?: string;
+  year: number;
+  month: number;
+  period: string;
   currency: string;
   amountMinor: number;
+  paymentDate: string;
   paymentMethod: z.infer<typeof PaymentMethodSchema>;
   status: z.infer<typeof SalaryPaymentStatusSchema>;
   referenceNumber: string | null;
+  remarks: string | null;
   paidAt: string | null;
   version: number;
 }

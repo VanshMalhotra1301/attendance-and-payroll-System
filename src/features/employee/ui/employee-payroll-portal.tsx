@@ -126,17 +126,38 @@ export function EmployeePayrollPortal(props: EmployeePayrollPortalProps) {
               <Banknote className="h-3.5 w-3.5" />
               Salary Payment History
             </div>
-            {props.payments.map((p) => (
-              <div key={p.id} className="flex items-center justify-between rounded-md border px-3 py-2 text-xs">
-                <div>
-                  <span className="font-mono font-medium">{p.referenceNumber ?? p.id.slice(0, 8)}</span> ·{' '}
-                  {p.paymentMethod} · {p.paidAt ? p.paidAt.slice(0, 10) : 'Recorded'}
-                </div>
-                <Badge variant="success" className="tabular-nums">
-                  {formatMoneyMinorClient(p.amountMinor, p.currency)}
-                </Badge>
-              </div>
-            ))}
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Payment Date</TableHead>
+                  <TableHead>Payroll Month</TableHead>
+                  <TableHead>Method</TableHead>
+                  <TableHead>Reference #</TableHead>
+                  <TableHead>Remarks</TableHead>
+                  <TableHead className="text-right">Amount</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {props.payments.map((p) => (
+                  <TableRow key={p.id}>
+                    <TableCell className="tabular-nums text-xs">{p.paymentDate}</TableCell>
+                    <TableCell className="font-mono text-xs">{p.period}</TableCell>
+                    <TableCell className="text-xs">{p.paymentMethod}</TableCell>
+                    <TableCell className="font-mono text-xs text-muted-foreground">
+                      {p.referenceNumber ?? '—'}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {p.remarks ?? '—'}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Badge variant="success" className="tabular-nums">
+                        {formatMoneyMinorClient(p.amountMinor, p.currency)}
+                      </Badge>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           </div>
         )}
 

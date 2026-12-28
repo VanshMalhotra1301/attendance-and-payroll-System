@@ -199,9 +199,11 @@ function mapSalaryPayment(row: PrismaSalaryPayment): SalaryPayment {
     employeeId: row.employeeId,
     currency: row.currency,
     amountMinor: row.amountMinor,
+    paymentDate: fromUtcDate(row.paymentDate),
     paymentMethod: row.paymentMethod,
     status: row.status,
     referenceNumber: row.referenceNumber,
+    remarks: row.remarks,
     idempotencyKey: row.idempotencyKey,
     paidAt: row.paidAt,
     failureReason: row.failureReason,
@@ -461,8 +463,12 @@ export class PrismaPayrollRepository implements PayrollRepository {
     return buildPaginatedResult(rows.map(mapRun), total, pagination.page, pagination.pageSize);
   }
 
-  async findRunById(_ctx: OrgContext, runId: string): Promise<PayrollRun | null> {
-    const db = this.uow.resolveExecutor();
+  async findRunById(
+    _ctx: OrgContext,
+    runId: string,
+    tx?: TransactionScope,
+  ): Promise<PayrollRun | null> {
+    const db = this.uow.resolveExecutor(tx);
     const row = await db.payrollRun.findUnique({ where: { id: runId } });
     return row ? mapRun(row) : null;
   }
@@ -585,13 +591,26 @@ export class PrismaPayrollRepository implements PayrollRepository {
     return rows.map(mapEntry);
   }
 
-  async findEntryById(_ctx: OrgContext, entryId: string): Promise<PayrollEntry | null> {
-    const db = this.uow.resolveExecutor();
+  async findEntryById(
+    _ctx: OrgContext,
+    entryId: string,
+    tx?: TransactionScope,
+  ): Promise<PayrollEntry | null> {
+    const db = this.uow.resolveExecutor(tx);
     const row = await db.payrollEntry.findUnique({
       where: { id: entryId },
       include: { lineItems: true },
     });
     return row ? mapEntry(row) : null;
+  }
+
+  async lockEntryForPayment(
+    _ctx: OrgContext,
+    entryId: string,
+    tx: TransactionScope,
+  ): Promise<void> {
+    const db = this.uow.resolveExecutor(tx);
+    await db.$executeRaw`SELECT id FROM "payroll_entries" WHERE id = ${entryId}::uuid FOR UPDATE`;
   }
 
   async saveEntry(ctx: OrgContext, entry: PayrollEntry, tx?: TransactionScope): Promise<void> {
@@ -866,11 +885,12 @@ export class PrismaPayrollRepository implements PayrollRepository {
   async listSalaryPaymentsForRun(
     _ctx: OrgContext,
     payrollRunId: string,
+    tx?: TransactionScope,
   ): Promise<readonly SalaryPayment[]> {
-    const db = this.uow.resolveExecutor();
+    const db = this.uow.resolveExecutor(tx);
     const rows = await db.salaryPayment.findMany({
       where: { payrollRunId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
     });
     return rows.map(mapSalaryPayment);
   }
@@ -878,14 +898,15 @@ export class PrismaPayrollRepository implements PayrollRepository {
   async listSalaryPayments(
     _ctx: OrgContext,
     filter: { readonly payrollRunId?: string; readonly employeeId?: string },
+    tx?: TransactionScope,
   ): Promise<readonly SalaryPayment[]> {
-    const db = this.uow.resolveExecutor();
+    const db = this.uow.resolveExecutor(tx);
     const rows = await db.salaryPayment.findMany({
       where: {
         ...(filter.payrollRunId ? { payrollRunId: filter.payrollRunId } : {}),
         ...(filter.employeeId ? { employeeId: filter.employeeId } : {}),
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
     });
     return rows.map(mapSalaryPayment);
   }
@@ -893,8 +914,9 @@ export class PrismaPayrollRepository implements PayrollRepository {
   async findSalaryPaymentByIdempotencyKey(
     _ctx: OrgContext,
     idempotencyKey: string,
+    tx?: TransactionScope,
   ): Promise<SalaryPayment | null> {
-    const db = this.uow.resolveExecutor();
+    const db = this.uow.resolveExecutor(tx);
     const row = await db.salaryPayment.findUnique({ where: { idempotencyKey } });
     return row ? mapSalaryPayment(row) : null;
   }
@@ -913,9 +935,11 @@ export class PrismaPayrollRepository implements PayrollRepository {
       currency: payment.currency,
       amountMinor: payment.amountMinor,
       amountDecimal: minorToDecimalString(payment.amountMinor),
+      paymentDate: toUtcDate(payment.paymentDate),
       paymentMethod: payment.paymentMethod,
       status: payment.status,
       referenceNumber: payment.referenceNumber,
+      remarks: payment.remarks,
       idempotencyKey: payment.idempotencyKey ?? null,
       paidAt: payment.paidAt,
       failureReason: payment.failureReason,

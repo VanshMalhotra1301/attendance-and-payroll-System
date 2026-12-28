@@ -16,15 +16,20 @@ async function stopServer(pid?: number) {
 }
 
 async function main() {
+  const stderrLines: string[] = [];
   const srv = spawn(
     process.platform === 'win32' ? 'npx.cmd' : 'npx',
     ['next', 'start', '-p', String(port)],
     {
       env: { ...process.env, NODE_ENV: 'production' },
       shell: process.platform === 'win32',
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
     },
   );
+  srv.stderr.on('data', (chunk: Buffer) => {
+    stderrLines.push(chunk.toString());
+    if (stderrLines.length > 40) stderrLines.shift();
+  });
 
   try {
     let ready = false;
@@ -175,6 +180,11 @@ async function main() {
         2,
       ),
     );
+  } catch (err) {
+    if (stderrLines.length > 0) {
+      console.error('Server stderr tail:\n' + stderrLines.join(''));
+    }
+    throw err;
   } finally {
     await stopServer(srv.pid);
   }

@@ -213,27 +213,49 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
     expect(decSlip.netPayMinor).toBe(rahulAdjusted.netPayMinor);
     expect(decSlip.paymentStatus).toBe('PENDING');
 
-    const firstPartial = Math.floor(rahulAdjusted.netPayMinor / 2);
+    // 3 separate partial payments against immutable finalized December salary (₹5,000 + ₹3,000 + remaining = PAID)
+    const part1Minor = 500000;
+    const part2Minor = 300000;
+    const part3Minor = rahulAdjusted.netPayMinor - part1Minor - part2Minor;
+
     const pmt1 = await container.services.payroll.recordSalaryPayment(accCtx, {
       payrollEntryId: rahulAdjusted.id,
-      amountMinor: firstPartial,
-      paymentMethod: 'NEFT_RTGS',
-      referenceNumber: 'UTR-PARTIAL-001',
+      amountMinor: part1Minor,
+      paymentDate: '2026-12-28',
+      paymentMethod: 'CASH',
+      remarks: '1st partial cash payout',
       idempotencyKey: 'pmt-key-1',
     });
+    expect(pmt1.paymentDate).toBe('2026-12-28');
+    expect(pmt1.period).toBe('2026-12');
+    expect(pmt1.remarks).toBe('1st partial cash payout');
+
+    // Duplicate idempotency retry returns exact payment without double-counting
     const pmt1Retry = await container.services.payroll.recordSalaryPayment(accCtx, {
       payrollEntryId: rahulAdjusted.id,
-      amountMinor: firstPartial,
-      paymentMethod: 'NEFT_RTGS',
-      referenceNumber: 'UTR-PARTIAL-001',
+      amountMinor: part1Minor,
+      paymentDate: '2026-12-28',
+      paymentMethod: 'CASH',
+      remarks: '1st partial cash payout',
       idempotencyKey: 'pmt-key-1',
     });
     expect(pmt1Retry.id).toBe(pmt1.id);
 
+    const pmt2 = await container.services.payroll.recordSalaryPayment(accCtx, {
+      payrollEntryId: rahulAdjusted.id,
+      amountMinor: part2Minor,
+      paymentDate: '2026-12-29',
+      paymentMethod: 'UPI',
+      referenceNumber: 'UPI-PARTIAL-002',
+    });
+    expect(pmt2.paymentMethod).toBe('UPI');
+
+    // Overpayment beyond remaining balance rejected cleanly
     await expect(
       container.services.payroll.recordSalaryPayment(accCtx, {
         payrollEntryId: rahulAdjusted.id,
         amountMinor: rahulAdjusted.netPayMinor,
+        paymentDate: '2026-12-30',
         paymentMethod: 'NEFT_RTGS',
         referenceNumber: 'UTR-OVERPAY',
       }),
@@ -241,13 +263,38 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
 
     const afterPartial = await container.services.payroll.getRunDetail(accCtx, finalized.run.id);
     const partialEntry = afterPartial.entries.find((e) => e.id === rahulAdjusted.id)!;
+    expect(partialEntry.paidAmountMinor).toBe(part1Minor + part2Minor);
+    expect(partialEntry.remainingAmountMinor).toBe(part3Minor);
     expect(partialEntry.paymentStatus).toBe('PARTIAL');
     expect(afterPartial.run.paymentStatus).toBe('PARTIAL');
 
+    // Final 3rd payment settles Rahul in full -> PAID
+    await container.services.payroll.recordSalaryPayment(accCtx, {
+      payrollEntryId: rahulAdjusted.id,
+      amountMinor: part3Minor,
+      paymentDate: '2026-12-31',
+      paymentMethod: 'BANK_TRANSFER',
+      referenceNumber: 'UTR-FINAL-003',
+      remarks: 'Final settlement',
+    });
+
+    // Additional payment on already-PAID entry rejected
+    await expect(
+      container.services.payroll.recordSalaryPayment(accCtx, {
+        payrollEntryId: rahulAdjusted.id,
+        amountMinor: 10000,
+        paymentDate: '2026-12-31',
+        paymentMethod: 'CASH',
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    // Settle remaining entries in run
     for (const e of afterPartial.entries) {
-      if (e.remainingAmountMinor > 0) {
+      if (e.id !== rahulAdjusted.id && e.remainingAmountMinor > 0) {
         await container.services.payroll.recordSalaryPayment(accCtx, {
           payrollEntryId: e.id,
+          amountMinor: e.remainingAmountMinor,
+          paymentDate: '2026-12-31',
           paymentMethod: 'BANK_TRANSFER',
           referenceNumber: `UTR-SETTLE-${e.employeeCode ?? e.id.slice(0, 4)}`,
         });
@@ -259,12 +306,22 @@ describe('Phase 6 & 9 Integration: Payroll Generation, Snapshots, Advance Recove
     expect(afterFull.run.status).toBe('PAID');
     expect(afterFull.run.remainingAmountMinor).toBe(0);
 
+    // Employee-wise + month-wise ledger filtering
+    const decRahulLedger = await container.services.payroll.listSalaryPayments(accCtx, {
+      employeeId: DEMO_IDS.bhawani.empRahul,
+      year: 2026,
+      month: 12,
+    });
+    expect(decRahulLedger).toHaveLength(3);
+    expect(decRahulLedger.reduce((s, p) => s + p.amountMinor, 0)).toBe(rahulAdjusted.netPayMinor);
+
     const pdf = await container.services.payroll.generatePayslipPdf(rahulCtx, decSlip.id);
     expect(pdf.filename).toBe(`${decSlip.payslipNumber}.pdf`);
     expect(new TextDecoder().decode(pdf.bytes).startsWith('%PDF-1.4')).toBe(true);
 
     const rahulPayments = await container.services.payroll.listSalaryPayments(rahulCtx);
     expect(rahulPayments.every((p) => p.employeeId === DEMO_IDS.bhawani.empRahul)).toBe(true);
-    expect(rahulPayments.some((p) => p.referenceNumber === 'UTR-PARTIAL-001')).toBe(true);
+    expect(rahulPayments.some((p) => p.referenceNumber === 'UPI-PARTIAL-002')).toBe(true);
+    expect(rahulPayments.some((p) => p.remarks === '1st partial cash payout')).toBe(true);
   });
 });

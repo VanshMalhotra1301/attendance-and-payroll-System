@@ -1109,19 +1109,24 @@ export class ReportingService {
       case 'SALARY_PAYMENTS': {
         const [payments, runsPage] = await Promise.all([
           this.payrollRepo.listSalaryPayments(ctx, { employeeId }),
-          this.payrollRepo.listRuns(ctx, { page: 1, pageSize: 50 }),
+          this.payrollRepo.listRuns(ctx, { page: 1, pageSize: 200 }),
         ]);
         const runMap = new Map(runsPage.items.map((r) => [r.id, r]));
 
         const filtered = payments.filter((p) => {
-          const paidDate = (p.paidAt ?? p.createdAt).toISOString().slice(0, 10);
+          const paidDate = p.paymentDate;
           if (fromDate && paidDate < fromDate) return false;
           if (toDate && paidDate > toDate) return false;
           const run = runMap.get(p.payrollRunId);
           if (args.year && run && run.year !== args.year) return false;
           if (args.month && run && run.month !== args.month) return false;
           const emp = empMap.get(p.employeeId);
-          return matchesSearch(emp, [p.referenceNumber ?? '', p.paymentMethod, p.status]);
+          return matchesSearch(emp, [
+            p.referenceNumber ?? '',
+            p.remarks ?? '',
+            p.paymentMethod,
+            p.status,
+          ]);
         });
 
         let totalPaidMinor = 0n;
@@ -1131,7 +1136,7 @@ export class ReportingService {
           const emp = empMap.get(p.employeeId);
           const run = runMap.get(p.payrollRunId);
           const period = run ? `${run.year}-${String(run.month).padStart(2, '0')}` : '-';
-          const paidDate = (p.paidAt ?? p.createdAt).toISOString().slice(0, 10);
+          const paidDate = p.paymentDate;
           if (p.status === 'PAID') {
             totalPaidMinor += p.amountMinor;
             byMethod.set(p.paymentMethod, (byMethod.get(p.paymentMethod) ?? 0) + majorNumber(p.amountMinor));
@@ -1145,6 +1150,7 @@ export class ReportingService {
               employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : 'Employee',
               paymentMethod: p.paymentMethod,
               referenceNumber: p.referenceNumber ?? '—',
+              remarks: p.remarks ?? '—',
               amountMajor: majorNumber(p.amountMinor),
               currency: p.currency,
               status: p.status,
@@ -1154,14 +1160,15 @@ export class ReportingService {
 
         return {
           title: 'Salary Payments Report',
-          description: 'Disbursed partial and full salary payouts with bank & method references.',
+          description: 'Disbursed partial and full salary payouts with payment dates, methods, and remarks.',
           columns: [
-            { key: 'paidDate', label: 'Paid Date' },
-            { key: 'period', label: 'Period' },
+            { key: 'paidDate', label: 'Payment Date' },
+            { key: 'period', label: 'Payroll Month' },
             { key: 'employeeCode', label: 'Emp ID' },
             { key: 'employeeName', label: 'Employee' },
             { key: 'paymentMethod', label: 'Method' },
             { key: 'referenceNumber', label: 'Reference #' },
+            { key: 'remarks', label: 'Remarks' },
             { key: 'amountMajor', label: `Amount (${currency})`, align: 'right' },
             { key: 'status', label: 'Status' },
           ],

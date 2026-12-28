@@ -293,6 +293,40 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
     const rahulRow = registerTable.locator('tr', { hasText: 'Rahul Sharma' });
     await expect(rahulRow).toContainText('10,000.00');
 
+    // Approve & Finalize Dec payroll, then record two partial payments (Cash + UPI) without required ref
+    await page.getByRole('button', { name: /Approve Run/i }).click();
+    await expect(page.getByRole('button', { name: /Finalize & Issue Slips/i })).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.getByRole('button', { name: /Finalize & Issue Slips/i }).click();
+    const payBtn = rahulRow.getByRole('button', { name: /Pay Salary/i });
+    await expect(payBtn).toBeVisible({ timeout: 15_000 });
+    await payBtn.click();
+    await expect(page.getByRole('heading', { name: 'Record Salary Payment' })).toBeVisible();
+    await page.getByLabel(/Payment Amount/i).fill('5000');
+    await page.getByLabel('Payment Date', { exact: true }).fill('2026-12-28');
+    await page.getByLabel('Payment Method', { exact: true }).click();
+    await page.getByRole('option', { name: 'Cash' }).click();
+    await page.getByLabel(/Remarks/i).fill('1st partial cash payment');
+    await page.getByRole('button', { name: 'Confirm Payment' }).click();
+
+    await expect(rahulRow).toContainText('PARTIAL', { timeout: 15_000 });
+    await expect(rahulRow).toContainText('5,000.00');
+
+    // Second partial payment via UPI
+    await rahulRow.getByRole('button', { name: /Pay Salary/i }).click();
+    await page.getByLabel(/Payment Amount/i).fill('3000');
+    await page.getByLabel('Payment Date', { exact: true }).fill('2026-12-29');
+    await page.getByLabel('Payment Method', { exact: true }).click();
+    await page.getByRole('option', { name: 'UPI' }).click();
+    await page.getByLabel(/Reference Number/i).fill('UPI-SAL-002');
+    await page.getByRole('button', { name: 'Confirm Payment' }).click();
+
+    await expect(rahulRow).toContainText('8,000.00', { timeout: 15_000 });
+    await expect(page.getByText('Salary Payment History & Ledger')).toBeVisible();
+    await expect(page.getByText('1st partial cash payment')).toBeVisible();
+    await expect(page.getByText('UPI-SAL-002')).toBeVisible();
+
     await signOut(page);
   });
 });

@@ -24,7 +24,7 @@ export interface PayrollRepository {
   saveSalaryTemplate(ctx: OrgContext, template: SalaryStructureTemplate, tx?: TransactionScope): Promise<void>;
 
   listRuns(ctx: OrgContext, pagination: PaginationParams): Promise<PaginatedResult<PayrollRun>>;
-  findRunById(ctx: OrgContext, runId: string): Promise<PayrollRun | null>;
+  findRunById(ctx: OrgContext, runId: string, tx?: TransactionScope): Promise<PayrollRun | null>;
   findActiveRunByPeriod(ctx: OrgContext, year: number, month: number): Promise<PayrollRun | null>;
   isDateLockedByFinalizedPayroll(ctx: OrgContext, date: LocalDateString): Promise<boolean>;
   saveRun(ctx: OrgContext, run: PayrollRun, expectedVersion?: number, tx?: TransactionScope): Promise<void>;
@@ -34,7 +34,8 @@ export interface PayrollRepository {
     ctx: OrgContext,
     payrollRunIds: readonly string[],
   ): Promise<readonly PayrollEntry[]>;
-  findEntryById(ctx: OrgContext, entryId: string): Promise<PayrollEntry | null>;
+  findEntryById(ctx: OrgContext, entryId: string, tx?: TransactionScope): Promise<PayrollEntry | null>;
+  lockEntryForPayment(ctx: OrgContext, entryId: string, tx: TransactionScope): Promise<void>;
   saveEntry(ctx: OrgContext, entry: PayrollEntry, tx?: TransactionScope): Promise<void>;
   saveEntriesForRun(ctx: OrgContext, payrollRunId: string, entries: readonly PayrollEntry[], tx?: TransactionScope): Promise<void>;
 
@@ -46,12 +47,13 @@ export interface PayrollRepository {
   findPayslipById(ctx: OrgContext, payslipId: string): Promise<Payslip | null>;
   savePayslips(ctx: OrgContext, payslips: readonly Payslip[], tx?: TransactionScope): Promise<void>;
 
-  listSalaryPaymentsForRun(ctx: OrgContext, payrollRunId: string): Promise<readonly SalaryPayment[]>;
+  listSalaryPaymentsForRun(ctx: OrgContext, payrollRunId: string, tx?: TransactionScope): Promise<readonly SalaryPayment[]>;
   listSalaryPayments(
     ctx: OrgContext,
     filter: { readonly payrollRunId?: string; readonly employeeId?: string },
+    tx?: TransactionScope,
   ): Promise<readonly SalaryPayment[]>;
-  findSalaryPaymentByIdempotencyKey(ctx: OrgContext, idempotencyKey: string): Promise<SalaryPayment | null>;
+  findSalaryPaymentByIdempotencyKey(ctx: OrgContext, idempotencyKey: string, tx?: TransactionScope): Promise<SalaryPayment | null>;
   saveSalaryPayment(ctx: OrgContext, payment: SalaryPayment, expectedVersion?: number, tx?: TransactionScope): Promise<void>;
 
   listAdvances(

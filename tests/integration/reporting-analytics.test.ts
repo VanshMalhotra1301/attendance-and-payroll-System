@@ -60,6 +60,7 @@ describe('Phase 8 & 9 Integration: Admin Analytics, 10 Reports, Exports & Role S
     await container.services.payroll.recordSalaryPayment(ownerCtx, {
       payrollEntryId: rahulEntry.id,
       amountMinor: 1000000,
+      paymentDate: '2026-12-22',
       paymentMethod: 'NEFT_RTGS',
       referenceNumber: 'UTR-P8-PARTIAL',
     });

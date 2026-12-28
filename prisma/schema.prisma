@@ -930,9 +930,11 @@ model SalaryPayment {
   currency          String              @default("INR") @db.Char(3)
   amountMinor       BigInt
   amountDecimal     Decimal             @default(0) @db.Decimal(14, 2)
+  paymentDate       DateTime            @db.Date
   paymentMethod     PaymentMethod       @default(BANK_TRANSFER)
   status            SalaryPaymentStatus @default(PENDING)
   referenceNumber   String?             @db.VarChar(120)
+  remarks           String?             @db.Text
   idempotencyKey    String?             @unique @db.VarChar(128)
   paidAt            DateTime?           @db.Timestamptz(6)
   failureReason     String?             @db.Text
@@ -947,7 +949,8 @@ model SalaryPayment {
 
   @@index([payrollRunId, status])
   @@index([payrollEntryId, status])
-  @@index([employeeId, status])
+  @@index([employeeId, payrollRunId, status])
+  @@index([paymentDate(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
   @@map("salary_payments")
 }

@@ -270,6 +270,7 @@ describe('Phase 7 & 9 Integration: Employee Self-Service, Notifications & Access
     await container.services.payroll.recordSalaryPayment(ownerCtx, {
       payrollEntryId: rahulEntry.id,
       amountMinor: Math.floor(rahulEntry.netPayMinor / 2),
+      paymentDate: '2026-12-22',
       paymentMethod: 'NEFT_RTGS',
       referenceNumber: 'UTR-P7-NOTIFY-01',
     });
