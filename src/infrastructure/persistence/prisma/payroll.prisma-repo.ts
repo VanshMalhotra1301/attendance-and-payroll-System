@@ -594,6 +594,15 @@ export class PrismaPayrollRepository implements PayrollRepository {
     }
   }
 
+  async deleteRun(
+    _ctx: OrgContext,
+    payrollRunId: string,
+    tx?: TransactionScope,
+  ): Promise<void> {
+    const db = this.uow.resolveExecutor(tx);
+    await db.payrollRun.deleteMany({ where: { id: payrollRunId } });
+  }
+
   async listEntriesForRun(
     _ctx: OrgContext,
     payrollRunId: string,
@@ -785,6 +794,16 @@ export class PrismaPayrollRepository implements PayrollRepository {
     }
   }
 
+  async deleteEntry(
+    _ctx: OrgContext,
+    payrollEntryId: string,
+    tx?: TransactionScope,
+  ): Promise<void> {
+    const db = this.uow.resolveExecutor(tx);
+    await db.payrollEntryLineItem.deleteMany({ where: { payrollEntryId } });
+    await db.payrollEntry.deleteMany({ where: { id: payrollEntryId } });
+  }
+
   async saveEntriesForRun(
     ctx: OrgContext,
     payrollRunId: string,
@@ -953,6 +972,24 @@ export class PrismaPayrollRepository implements PayrollRepository {
     }
   }
 
+  async deletePayslipForEntry(
+    _ctx: OrgContext,
+    payrollEntryId: string,
+    tx?: TransactionScope,
+  ): Promise<void> {
+    const db = this.uow.resolveExecutor(tx);
+    await db.payslip.deleteMany({ where: { payrollEntryId } });
+  }
+
+  async deletePayslipsForRun(
+    _ctx: OrgContext,
+    payrollRunId: string,
+    tx?: TransactionScope,
+  ): Promise<void> {
+    const db = this.uow.resolveExecutor(tx);
+    await db.payslip.deleteMany({ where: { payrollRunId } });
+  }
+
   async listSalaryPaymentsForRun(
     _ctx: OrgContext,
     payrollRunId: string,
@@ -993,6 +1030,16 @@ export class PrismaPayrollRepository implements PayrollRepository {
       orderBy: [{ createdAt: 'asc' }],
     });
     return rows.map(mapSalaryPayment);
+  }
+
+  async findSalaryPaymentById(
+    _ctx: OrgContext,
+    paymentId: string,
+    tx?: TransactionScope,
+  ): Promise<SalaryPayment | null> {
+    const db = this.uow.resolveExecutor(tx);
+    const row = await db.salaryPayment.findUnique({ where: { id: paymentId } });
+    return row ? mapSalaryPayment(row) : null;
   }
 
   async findSalaryPaymentByIdempotencyKey(
@@ -1068,6 +1115,33 @@ export class PrismaPayrollRepository implements PayrollRepository {
     } catch (error) {
       mapPrismaConflictError(error, 'Salary payment conflict or duplicate idempotency key.');
     }
+  }
+
+  async deleteSalaryPayment(
+    _ctx: OrgContext,
+    paymentId: string,
+    tx?: TransactionScope,
+  ): Promise<void> {
+    const db = this.uow.resolveExecutor(tx);
+    await db.salaryPayment.deleteMany({ where: { id: paymentId } });
+  }
+
+  async deleteSalaryPaymentsForEntry(
+    _ctx: OrgContext,
+    payrollEntryId: string,
+    tx?: TransactionScope,
+  ): Promise<void> {
+    const db = this.uow.resolveExecutor(tx);
+    await db.salaryPayment.deleteMany({ where: { payrollEntryId } });
+  }
+
+  async deleteSalaryPaymentsForRun(
+    _ctx: OrgContext,
+    payrollRunId: string,
+    tx?: TransactionScope,
+  ): Promise<void> {
+    const db = this.uow.resolveExecutor(tx);
+    await db.salaryPayment.deleteMany({ where: { payrollRunId } });
   }
 
   async listAdvances(
@@ -1175,11 +1249,21 @@ export class PrismaPayrollRepository implements PayrollRepository {
     await db.employeeAdvance.update({ where: { id: advance.id }, data });
   }
 
+  async deleteAdvance(
+    _ctx: OrgContext,
+    advanceId: string,
+    tx?: TransactionScope,
+  ): Promise<void> {
+    const db = this.uow.resolveExecutor(tx);
+    await db.employeeAdvance.deleteMany({ where: { id: advanceId } });
+  }
+
   async listAdvanceRepayments(
     _ctx: OrgContext,
     advanceId: string,
+    tx?: TransactionScope,
   ): Promise<readonly AdvanceRepayment[]> {
-    const db = this.uow.resolveExecutor();
+    const db = this.uow.resolveExecutor(tx);
     const rows = await db.advanceRepayment.findMany({
       where: { advanceId },
       orderBy: { repaidAt: 'desc' },
@@ -1229,6 +1313,18 @@ export class PrismaPayrollRepository implements PayrollRepository {
         repaidAt: repayment.repaidAt,
         notes: repayment.notes,
       },
+    });
+  }
+
+  async deleteAdvanceRepaymentsForEntries(
+    _ctx: OrgContext,
+    payrollEntryIds: readonly string[],
+    tx?: TransactionScope,
+  ): Promise<void> {
+    if (payrollEntryIds.length === 0) return;
+    const db = this.uow.resolveExecutor(tx);
+    await db.advanceRepayment.deleteMany({
+      where: { payrollEntryId: { in: [...payrollEntryIds] } },
     });
   }
 }

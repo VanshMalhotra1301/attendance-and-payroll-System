@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Settings2,
+  Trash2,
 } from 'lucide-react';
 import type {
   EmployeeAdvanceDto,
@@ -191,6 +192,72 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
 
   // Payslip preview modal
   const [viewingSlip, setViewingSlip] = useState<PayslipDto | null>(null);
+
+  // Reusable delete confirmation state for advances, payslips/entries, runs & payments
+  const [confirmDelete, setConfirmDelete] = useState<{
+    kind: 'advance' | 'entry' | 'run' | 'payment';
+    id: string;
+    label: string;
+    detail: string;
+    blockedReason?: string;
+  } | null>(null);
+  const [deletingRecord, setDeletingRecord] = useState(false);
+
+  async function handleConfirmDelete() {
+    if (!confirmDelete || confirmDelete.blockedReason) return;
+    const target = confirmDelete;
+    setDeletingRecord(true);
+    try {
+      const resource =
+        target.kind === 'advance'
+          ? 'advances'
+          : target.kind === 'entry'
+            ? 'entries'
+            : target.kind === 'run'
+              ? 'runs'
+              : 'payments';
+
+      const res = await fetch(`/api/v1/payroll/${resource}/${target.id}`, {
+        method: 'DELETE',
+      });
+      const json = (await res.json()) as {
+        data?: { deletedId: string; deletedRunId?: string | null };
+        error?: { message: string };
+      };
+      if (!res.ok) {
+        toast({
+          title: 'Delete failed',
+          description: json.error?.message ?? 'Could not delete selected entry.',
+          variant: 'error',
+        });
+        return;
+      }
+
+      toast({
+        title: 'Entry deleted',
+        description: `${target.label} has been permanently removed.`,
+        variant: 'success',
+      });
+
+      const currentRunId = activeDetail?.run.id;
+      setConfirmDelete(null);
+      await syncLists();
+
+      if (currentRunId) {
+        if (
+          (target.kind === 'run' && target.id === currentRunId) ||
+          (target.kind === 'entry' && json.data?.deletedRunId === currentRunId)
+        ) {
+          setActiveDetail(null);
+        } else {
+          await openRunDetail(currentRunId);
+        }
+      }
+      props.onRefreshAuditLogs?.();
+    } finally {
+      setDeletingRecord(false);
+    }
+  }
 
   async function syncLists() {
     const [runsRes, slipsRes, advRes, payRes] = await Promise.all([
@@ -735,9 +802,27 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button size="sm" variant="outline" onClick={() => void openRunDetail(run.id)}>
-                      {loadingDetail ? '...' : 'Inspect'}
-                    </Button>
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <Button size="sm" variant="outline" onClick={() => void openRunDetail(run.id)}>
+                        {loadingDetail ? '...' : 'Inspect'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-8 px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        aria-label={`Delete run ${run.year}-${String(run.month).padStart(2, '0')}`}
+                        onClick={() =>
+                          setConfirmDelete({
+                            kind: 'run',
+                            id: run.id,
+                            label: `Payroll Run ${run.year}-${String(run.month).padStart(2, '0')}`,
+                            detail: `Deletes all ${run.employeeCount} payroll entries, issued payslips, and linked salary payments for ${run.year}-${String(run.month).padStart(2, '0')}, and restores any deducted employee advances.`,
+                          })
+                        }
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -884,44 +969,62 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                         </div>
                       </TableCell>
                       <TableCell className="text-right">
-                        {canAdjust ? (
+                        <div className="inline-flex items-center justify-end gap-1">
+                          {canAdjust ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setAdjEntry(entry);
+                                setAdjType('EARNING');
+                                setAdjCode('BONUS');
+                                setAdjName('Performance Bonus');
+                              }}
+                            >
+                              + Bonus / Deduct
+                            </Button>
+                          ) : !canPay ? (
+                            <span className="text-xs text-muted-foreground">Finalize to Pay</span>
+                          ) : entry.remainingAmountMinor > 0 ? (
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                setPayEntry(entry);
+                                setPayMajor((entry.remainingAmountMinor / 100).toFixed(2));
+                                setPayDate('');
+                                setPayRef('');
+                                setPayRemarks('');
+                                setPayIdemKey(
+                                  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                                    ? crypto.randomUUID()
+                                    : `pay_${entry.id}_${Date.now()}`,
+                                );
+                              }}
+                              className="gap-1"
+                            >
+                              <Banknote className="h-3.5 w-3.5" />
+                              Pay Salary
+                            </Button>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Settled</span>
+                          )}
                           <Button
                             size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setAdjEntry(entry);
-                              setAdjType('EARNING');
-                              setAdjCode('BONUS');
-                              setAdjName('Performance Bonus');
-                            }}
+                            variant="ghost"
+                            className="h-8 px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            aria-label={`Delete entry ${entry.employeeCode ?? entry.employeeId}`}
+                            onClick={() =>
+                              setConfirmDelete({
+                                kind: 'entry',
+                                id: entry.id,
+                                label: `Payroll Entry — ${entry.employeeCode ?? ''} ${entry.employeeName ?? ''}`.trim(),
+                                detail: `Removes this payroll entry${entry.paidAmountMinor > 0 ? `, its ${formatMoneyMinorClient(entry.paidAmountMinor, activeDetail.run.currency)} payment(s),` : ''} and its payslip, and restores any deducted advance amount.`,
+                              })
+                            }
                           >
-                            + Bonus / Deduct
+                            <Trash2 className="h-3.5 w-3.5" />
                           </Button>
-                        ) : !canPay ? (
-                          <span className="text-xs text-muted-foreground">Finalize to Pay</span>
-                        ) : entry.remainingAmountMinor > 0 ? (
-                          <Button
-                            size="sm"
-                            onClick={() => {
-                              setPayEntry(entry);
-                              setPayMajor((entry.remainingAmountMinor / 100).toFixed(2));
-                              setPayDate('');
-                              setPayRef('');
-                              setPayRemarks('');
-                              setPayIdemKey(
-                                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-                                  ? crypto.randomUUID()
-                                  : `pay_${entry.id}_${Date.now()}`,
-                              );
-                            }}
-                            className="gap-1"
-                          >
-                            <Banknote className="h-3.5 w-3.5" />
-                            Pay Salary
-                          </Button>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">Settled</span>
-                        )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   );
@@ -1069,45 +1172,73 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                   <TableHead>Deduction Status</TableHead>
                   <TableHead className="text-right">Remaining Outstanding</TableHead>
                   <TableHead>Remarks</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {advances
                   .filter((a) => advMonthFilter === 'ALL' || a.applicablePeriod === advMonthFilter)
-                  .map((adv) => (
-                    <TableRow key={adv.id}>
-                      <TableCell className="text-xs font-medium whitespace-nowrap">
-                        {adv.employeeCode ? `${adv.employeeCode} · ` : ''}
-                        {adv.employeeName ?? adv.employeeId}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums text-xs font-semibold whitespace-nowrap">
-                        {formatMoneyMinorClient(adv.principalAmountMinor, adv.currency)}
-                      </TableCell>
-                      <TableCell className="tabular-nums text-xs whitespace-nowrap">
-                        {adv.advanceDate}
-                      </TableCell>
-                      <TableCell className="text-xs whitespace-nowrap">
-                        <div>{formatPaymentMethodLabel(adv.paymentMethod)}</div>
-                        {adv.referenceNumber && (
-                          <div className="font-mono text-[11px] text-muted-foreground">
-                            {adv.referenceNumber}
-                          </div>
-                        )}
-                      </TableCell>
-                      <TableCell className="font-mono text-xs whitespace-nowrap">
-                        {adv.applicablePeriod}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <Badge variant={advanceStatusBadgeVariant(adv.status)}>{adv.status}</Badge>
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums text-xs font-semibold whitespace-nowrap">
-                        {formatMoneyMinorClient(adv.remainingBalanceMinor, adv.currency)}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground max-w-[220px] truncate">
-                        {adv.remarks ?? '—'}
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  .map((adv) => {
+                    const hasDeductions =
+                      adv.status === 'DEDUCTED' ||
+                      adv.status === 'PARTIALLY_RECOVERED' ||
+                      adv.remainingBalanceMinor < adv.principalAmountMinor;
+                    return (
+                      <TableRow key={adv.id}>
+                        <TableCell className="text-xs font-medium whitespace-nowrap">
+                          {adv.employeeCode ? `${adv.employeeCode} · ` : ''}
+                          {adv.employeeName ?? adv.employeeId}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums text-xs font-semibold whitespace-nowrap">
+                          {formatMoneyMinorClient(adv.principalAmountMinor, adv.currency)}
+                        </TableCell>
+                        <TableCell className="tabular-nums text-xs whitespace-nowrap">
+                          {adv.advanceDate}
+                        </TableCell>
+                        <TableCell className="text-xs whitespace-nowrap">
+                          <div>{formatPaymentMethodLabel(adv.paymentMethod)}</div>
+                          {adv.referenceNumber && (
+                            <div className="font-mono text-[11px] text-muted-foreground">
+                              {adv.referenceNumber}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs whitespace-nowrap">
+                          {adv.applicablePeriod}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <Badge variant={advanceStatusBadgeVariant(adv.status)}>{adv.status}</Badge>
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums text-xs font-semibold whitespace-nowrap">
+                          {formatMoneyMinorClient(adv.remainingBalanceMinor, adv.currency)}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground max-w-[220px] truncate">
+                          {adv.remarks ?? '—'}
+                        </TableCell>
+                        <TableCell className="text-right whitespace-nowrap">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            aria-label={`Delete advance ${adv.employeeCode ?? adv.employeeId} ${adv.advanceDate}`}
+                            onClick={() =>
+                              setConfirmDelete({
+                                kind: 'advance',
+                                id: adv.id,
+                                label: `Advance (${formatMoneyMinorClient(adv.principalAmountMinor, adv.currency)}) — ${adv.employeeName ?? adv.employeeCode ?? ''}`,
+                                detail: `Deletes the ${formatMoneyMinorClient(adv.principalAmountMinor, adv.currency)} advance dated ${adv.advanceDate} (${adv.applicablePeriod}).`,
+                                blockedReason: hasDeductions
+                                  ? 'This advance has already been deducted in a finalized payslip. Delete that payslip or payroll entry below first, then delete this advance.'
+                                  : undefined,
+                              })
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
               </TableBody>
             </Table>
           )}
@@ -1177,6 +1308,22 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                           }
                         >
                           <FileDown className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          aria-label={`Delete payslip ${slip.payslipNumber}`}
+                          onClick={() =>
+                            setConfirmDelete({
+                              kind: 'entry',
+                              id: slip.payrollEntryId,
+                              label: `Payslip ${slip.payslipNumber} (${slip.employeeName ?? ''})`,
+                              detail: `Deletes payslip ${slip.payslipNumber} and its payroll entry for ${slip.year}-${String(slip.month).padStart(2, '0')}${(slip.paidAmountMinor ?? 0) > 0 ? `, removes ${formatMoneyMinorClient(slip.paidAmountMinor ?? 0, slip.currency)} in linked salary payment(s),` : ''} and restores any deducted advance balance back to outstanding.`,
+                            })
+                          }
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
                     </TableCell>
@@ -1273,6 +1420,7 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                       <TableHead>Reference #</TableHead>
                       <TableHead>Remarks</TableHead>
                       <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -1302,6 +1450,24 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
                         </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <Badge variant={settlementBadgeVariant(pmt.status)}>{pmt.status}</Badge>
+                        </TableCell>
+                        <TableCell className="text-right whitespace-nowrap">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            aria-label={`Delete payment ${pmt.employeeCode ?? pmt.employeeId} ${pmt.paymentDate}`}
+                            onClick={() =>
+                              setConfirmDelete({
+                                kind: 'payment',
+                                id: pmt.id,
+                                label: `Salary Payment (${formatMoneyMinorClient(pmt.amountMinor, pmt.currency)}) — ${pmt.employeeName ?? ''}`,
+                                detail: `Removes the ${formatMoneyMinorClient(pmt.amountMinor, pmt.currency)} salary payment recorded on ${pmt.paymentDate} for ${pmt.period} and updates remaining unpaid salary balance automatically.`,
+                              })
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -1482,6 +1648,42 @@ export function AdminPayrollPanel(props: AdminPayrollPanelProps) {
       {viewingSlip && (
         <DynamicPayslipViewerDialog payslip={viewingSlip} onClose={() => setViewingSlip(null)} />
       )}
+
+      {/* Permanent Delete Confirmation Modal */}
+      <Dialog
+        open={Boolean(confirmDelete)}
+        onOpenChange={(open) => !open && !deletingRecord && setConfirmDelete(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm Permanent Deletion</DialogTitle>
+            <DialogDescription>{confirmDelete?.label}</DialogDescription>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            {confirmDelete?.blockedReason ?? confirmDelete?.detail}
+          </p>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deletingRecord}
+              onClick={() => setConfirmDelete(null)}
+            >
+              Cancel
+            </Button>
+            {!confirmDelete?.blockedReason && (
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={deletingRecord}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deletingRecord ? 'Deleting...' : 'Delete Permanently'}
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -3341,6 +3341,367 @@ export class PayrollService {
     };
   }
 
+  private async rollbackAdvanceRepaymentsWithinTx(
+    ctx: OrgContext,
+    entryIds: readonly string[],
+    runPeriod: { readonly year: number; readonly month: number },
+    now: Date,
+    tx: TransactionScope,
+  ): Promise<number> {
+    if (entryIds.length === 0) return 0;
+    const repayments = await this.payrollRepo.listAdvanceRepaymentsForEntries(ctx, entryIds, tx);
+    if (repayments.length === 0) return 0;
+
+    const restoredByAdvanceId = new Map<string, bigint>();
+    for (const rep of repayments) {
+      restoredByAdvanceId.set(
+        rep.advanceId,
+        (restoredByAdvanceId.get(rep.advanceId) ?? 0n) + rep.amountMinor,
+      );
+    }
+
+    const advances = await this.payrollRepo.listAdvancesByIds(
+      ctx,
+      Array.from(restoredByAdvanceId.keys()),
+      tx,
+    );
+    for (const adv of advances) {
+      const credit = restoredByAdvanceId.get(adv.id) ?? 0n;
+      const sum = adv.remainingBalanceMinor + credit;
+      const nextRemaining = sum > adv.principalAmountMinor ? adv.principalAmountMinor : sum;
+      const nextStatus =
+        nextRemaining >= adv.principalAmountMinor ? ('ISSUED' as const) : ('PARTIALLY_RECOVERED' as const);
+      const advDateYm = parseYearMonthFromLocalDate(adv.advanceDate);
+      const targetYm =
+        compareYearMonth(advDateYm.year, advDateYm.month, runPeriod.year, runPeriod.month) < 0
+          ? runPeriod
+          : advDateYm;
+
+      await this.payrollRepo.saveAdvance(
+        ctx,
+        {
+          ...adv,
+          remainingBalanceMinor: nextRemaining,
+          status: nextStatus,
+          applicableYear: targetYm.year,
+          applicableMonth: targetYm.month,
+          deductedAt: null,
+          version: adv.version + 1,
+          updatedAt: now,
+        },
+        adv.version,
+        tx,
+      );
+    }
+
+    await this.payrollRepo.deleteAdvanceRepaymentsForEntries(ctx, entryIds, tx);
+    return advances.length;
+  }
+
+  async deleteAdvance(ctx: OrgContext, advanceId: string): Promise<{ deletedId: string }> {
+    authorizePermission(
+      ctx,
+      'payroll:advances:manage',
+      'Only Owner or Admin may delete salary advances.',
+    );
+
+    await this.uow.runInOrgTransaction(ctx, async (tx) => {
+      const adv = await this.payrollRepo.findAdvanceById(ctx, advanceId, tx);
+      if (!adv) {
+        throw new AppError('NOT_FOUND', 'Salary advance not found.');
+      }
+
+      const repayments = await this.payrollRepo.listAdvanceRepayments(ctx, adv.id, tx);
+      if (
+        repayments.length > 0 ||
+        adv.status === 'DEDUCTED' ||
+        adv.status === 'PARTIALLY_RECOVERED' ||
+        adv.remainingBalanceMinor < adv.principalAmountMinor
+      ) {
+        throw new AppError(
+          'BUSINESS_RULE_VIOLATION',
+          'Cannot delete an advance that already has finalized payroll deductions. Delete the linked payslip or payroll entry first.',
+        );
+      }
+
+      await this.payrollRepo.deleteAdvance(ctx, adv.id, tx);
+      await this.audit.record(
+        ctx,
+        {
+          action: 'EMPLOYEE_ADVANCE_DELETED',
+          entityType: 'EmployeeAdvance',
+          entityId: adv.id,
+          beforeJson: {
+            employeeId: adv.employeeId,
+            principalAmountMinor: Number(adv.principalAmountMinor),
+            advanceDate: adv.advanceDate,
+            applicablePeriod: formatYearMonth(adv.applicableYear, adv.applicableMonth),
+            paymentMethod: adv.paymentMethod,
+            referenceNumber: adv.referenceNumber,
+            remarks: adv.remarks,
+            status: adv.status,
+          },
+        },
+        tx,
+      );
+    });
+
+    return { deletedId: advanceId };
+  }
+
+  async deleteSalaryPayment(ctx: OrgContext, paymentId: string): Promise<{ deletedId: string }> {
+    authorizePermission(
+      ctx,
+      'payroll:payments:manage',
+      'Only Owner or Admin may delete salary payments.',
+    );
+
+    const now = this.clock.now();
+    await this.uow.runInOrgTransaction(ctx, async (tx) => {
+      const payment = await this.payrollRepo.findSalaryPaymentById(ctx, paymentId, tx);
+      if (!payment) {
+        throw new AppError('NOT_FOUND', 'Salary payment record not found.');
+      }
+
+      await this.payrollRepo.lockEntryForPayment(ctx, payment.payrollEntryId, tx);
+
+      const [entry, run, runEntries, runPayments] = await Promise.all([
+        this.payrollRepo.findEntryById(ctx, payment.payrollEntryId, tx),
+        this.payrollRepo.findRunById(ctx, payment.payrollRunId, tx),
+        this.payrollRepo.listEntriesForRun(ctx, payment.payrollRunId, tx),
+        this.payrollRepo.listSalaryPayments(ctx, { payrollRunId: payment.payrollRunId }, tx),
+      ]);
+
+      await this.payrollRepo.deleteSalaryPayment(ctx, payment.id, tx);
+
+      const remainingPayments = runPayments.filter(
+        (p) => p.id !== payment.id && p.status === 'PAID',
+      );
+      const paidByEntry = new Map<string, bigint>();
+      for (const p of remainingPayments) {
+        paidByEntry.set(p.payrollEntryId, (paidByEntry.get(p.payrollEntryId) ?? 0n) + p.amountMinor);
+      }
+
+      if (entry && entry.status === 'PAID') {
+        const paidOnEntry = paidByEntry.get(entry.id) ?? 0n;
+        if (entry.netPayMinor > 0n && paidOnEntry < entry.netPayMinor) {
+          await this.payrollRepo.saveEntry(
+            ctx,
+            {
+              ...entry,
+              status: 'FINALIZED',
+              finalizedAt: entry.finalizedAt ?? run?.finalizedAt ?? now,
+              updatedAt: now,
+            },
+            tx,
+          );
+        }
+      }
+
+      if (run && run.status === 'PAID') {
+        const allSettled =
+          runEntries.length > 0 &&
+          runEntries.every(
+            (e) => (paidByEntry.get(e.id) ?? 0n) >= (e.netPayMinor > 0n ? e.netPayMinor : 0n),
+          ) &&
+          remainingPayments.length > 0;
+        if (!allSettled) {
+          await this.payrollRepo.saveRun(
+            ctx,
+            {
+              ...run,
+              status: 'FINALIZED',
+              paidAt: null,
+              version: run.version + 1,
+              updatedAt: now,
+            },
+            run.version,
+            tx,
+          );
+        }
+      }
+
+      await this.audit.record(
+        ctx,
+        {
+          action: 'SALARY_PAYMENT_DELETED',
+          entityType: 'SalaryPayment',
+          entityId: payment.id,
+          beforeJson: {
+            employeeId: payment.employeeId,
+            payrollRunId: payment.payrollRunId,
+            payrollEntryId: payment.payrollEntryId,
+            period: run ? formatYearMonth(run.year, run.month) : null,
+            amountMinor: Number(payment.amountMinor),
+            paymentDate: payment.paymentDate,
+            paymentMethod: payment.paymentMethod,
+            referenceNumber: payment.referenceNumber,
+            remarks: payment.remarks,
+          },
+        },
+        tx,
+      );
+    });
+
+    return { deletedId: paymentId };
+  }
+
+  async deletePayrollEntry(
+    ctx: OrgContext,
+    entryId: string,
+  ): Promise<{ deletedId: string; deletedRunId: string | null }> {
+    authorizePermission(
+      ctx,
+      'payroll:manage',
+      'Only Owner or Admin may delete payroll entries or payslips.',
+    );
+
+    const now = this.clock.now();
+    return this.uow.runInOrgTransaction(ctx, async (tx) => {
+      const entry = await this.payrollRepo.findEntryById(ctx, entryId, tx);
+      if (!entry) {
+        throw new AppError('NOT_FOUND', 'Payroll entry not found.');
+      }
+
+      await this.payrollRepo.lockEntryForPayment(ctx, entry.id, tx);
+
+      const [run, runPayments] = await Promise.all([
+        this.payrollRepo.findRunById(ctx, entry.payrollRunId, tx),
+        this.payrollRepo.listSalaryPayments(ctx, { payrollRunId: entry.payrollRunId }, tx),
+      ]);
+      const entryPayments = runPayments.filter((p) => p.payrollEntryId === entry.id);
+
+      const restoredAdvanceCount = await this.rollbackAdvanceRepaymentsWithinTx(
+        ctx,
+        [entry.id],
+        { year: run?.year ?? 2026, month: run?.month ?? 12 },
+        now,
+        tx,
+      );
+
+      await this.payrollRepo.deleteSalaryPaymentsForEntry(ctx, entry.id, tx);
+      await this.payrollRepo.deletePayslipForEntry(ctx, entry.id, tx);
+      await this.payrollRepo.deleteEntry(ctx, entry.id, tx);
+
+      let deletedRunId: string | null = null;
+      const remainingEntries = await this.payrollRepo.listEntriesForRun(ctx, entry.payrollRunId, tx);
+
+      if (remainingEntries.length === 0 && run) {
+        await this.payrollRepo.deleteRun(ctx, run.id, tx);
+        deletedRunId = run.id;
+      } else if (run) {
+        const remainingPayments = runPayments.filter((p) => p.payrollEntryId !== entry.id && p.status === 'PAID');
+        const paidByEntry = new Map<string, bigint>();
+        for (const p of remainingPayments) {
+          paidByEntry.set(p.payrollEntryId, (paidByEntry.get(p.payrollEntryId) ?? 0n) + p.amountMinor);
+        }
+
+        const totalGrossMinor = remainingEntries.reduce((s, e) => s + e.grossEarningsMinor, 0n);
+        const totalDeductionsMinor = remainingEntries.reduce((s, e) => s + e.totalDeductionsMinor, 0n);
+        const totalNetMinor = remainingEntries.reduce((s, e) => s + e.netPayMinor, 0n);
+        const allFinalized = remainingEntries.every((e) => isPayrollEntryFinalized(e, run));
+        const allSettled =
+          allFinalized &&
+          remainingEntries.every(
+            (e) => (paidByEntry.get(e.id) ?? 0n) >= (e.netPayMinor > 0n ? e.netPayMinor : 0n),
+          ) &&
+          remainingPayments.length > 0;
+
+        await this.payrollRepo.saveRun(
+          ctx,
+          {
+            ...run,
+            employeeCount: remainingEntries.length,
+            totalGrossMinor,
+            totalDeductionsMinor,
+            totalNetMinor,
+            status: allFinalized ? (allSettled ? 'PAID' : 'FINALIZED') : 'CALCULATED',
+            paidAt: allSettled ? run.paidAt ?? now : null,
+            version: run.version + 1,
+            updatedAt: now,
+          },
+          run.version,
+          tx,
+        );
+      }
+
+      await this.audit.record(
+        ctx,
+        {
+          action: 'PAYROLL_ENTRY_DELETED',
+          entityType: 'PayrollEntry',
+          entityId: entry.id,
+          beforeJson: {
+            payrollRunId: entry.payrollRunId,
+            employeeId: entry.employeeId,
+            period: run ? formatYearMonth(run.year, run.month) : null,
+            netPayMinor: Number(entry.netPayMinor),
+            deletedPaymentCount: entryPayments.length,
+            restoredAdvanceCount,
+            deletedRunAlso: Boolean(deletedRunId),
+          },
+        },
+        tx,
+      );
+
+      return { deletedId: entry.id, deletedRunId };
+    });
+  }
+
+  async deletePayrollRun(ctx: OrgContext, runId: string): Promise<{ deletedId: string }> {
+    authorizePermission(ctx, 'payroll:manage', 'Only Owner or Admin may delete payroll runs.');
+
+    const now = this.clock.now();
+    await this.uow.runInOrgTransaction(ctx, async (tx) => {
+      const run = await this.payrollRepo.findRunById(ctx, runId, tx);
+      if (!run) {
+        throw new AppError('NOT_FOUND', 'Payroll run not found.');
+      }
+
+      const entries = await this.payrollRepo.listEntriesForRun(ctx, run.id, tx);
+      const sortedIds = [...entries.map((e) => e.id)].sort();
+      for (const id of sortedIds) {
+        await this.payrollRepo.lockEntryForPayment(ctx, id, tx);
+      }
+
+      const payments = await this.payrollRepo.listSalaryPayments(ctx, { payrollRunId: run.id }, tx);
+      const restoredAdvanceCount = await this.rollbackAdvanceRepaymentsWithinTx(
+        ctx,
+        entries.map((e) => e.id),
+        { year: run.year, month: run.month },
+        now,
+        tx,
+      );
+
+      await this.payrollRepo.deleteSalaryPaymentsForRun(ctx, run.id, tx);
+      await this.payrollRepo.deletePayslipsForRun(ctx, run.id, tx);
+      for (const e of entries) {
+        await this.payrollRepo.deleteEntry(ctx, e.id, tx);
+      }
+      await this.payrollRepo.deleteRun(ctx, run.id, tx);
+
+      await this.audit.record(
+        ctx,
+        {
+          action: 'PAYROLL_RUN_DELETED',
+          entityType: 'PayrollRun',
+          entityId: run.id,
+          beforeJson: {
+            period: formatYearMonth(run.year, run.month),
+            status: run.status,
+            employeeCount: entries.length,
+            totalNetMinor: Number(run.totalNetMinor),
+            deletedPaymentCount: payments.length,
+            restoredAdvanceCount,
+          },
+        },
+        tx,
+      );
+    });
+
+    return { deletedId: runId };
+  }
+
   private toPolicyDto(p: PayrollPolicy): PayrollPolicyDto {
     const opts = extractPolicyConfig(p);
     return {

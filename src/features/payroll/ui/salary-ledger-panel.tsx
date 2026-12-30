@@ -15,6 +15,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  Trash2,
   Wallet,
 } from 'lucide-react';
 import type {
@@ -115,6 +116,15 @@ export function SalaryLedgerPanel({
 
   // Payslip preview state
   const [viewingSlip, setViewingSlip] = useState<PayslipDto | null>(null);
+
+  // Reusable delete confirmation state for ledger month entries & salary payments
+  const [confirmDelete, setConfirmDelete] = useState<{
+    kind: 'entry' | 'payment';
+    id: string;
+    label: string;
+    detail: string;
+  } | null>(null);
+  const [deletingItem, setDeletingItem] = useState(false);
 
   const currency = ledger?.currency ?? overview.currency ?? 'INR';
 
@@ -323,6 +333,39 @@ export function SalaryLedgerPanel({
       await Promise.all([fetchOverview(), fetchEmployeeLedger(ledger.employee.id)]);
     } finally {
       setFinalizingEntryId(null);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!confirmDelete) return;
+    const target = confirmDelete;
+    setDeletingItem(true);
+    try {
+      const resource = target.kind === 'entry' ? 'entries' : 'payments';
+      const res = await fetch(`/api/v1/payroll/${resource}/${target.id}`, {
+        method: 'DELETE',
+      });
+      const json = (await res.json()) as { error?: { message: string } };
+      if (!res.ok) {
+        toast({
+          title: 'Delete failed',
+          description: json.error?.message ?? 'Could not delete selected entry.',
+          variant: 'error',
+        });
+        return;
+      }
+      toast({
+        title: 'Deleted permanently',
+        description: `${target.label} has been removed and ledger totals recalculated.`,
+        variant: 'success',
+      });
+      setConfirmDelete(null);
+      await Promise.all([
+        fetchOverview(),
+        ledger ? fetchEmployeeLedger(ledger.employee.id) : Promise.resolve(),
+      ]);
+    } finally {
+      setDeletingItem(false);
     }
   }
 
@@ -961,6 +1004,24 @@ export function SalaryLedgerPanel({
                                     Slip
                                   </Button>
                                 )}
+                                {canManagePayroll && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                    aria-label={`Delete ledger month ${m.period}`}
+                                    onClick={() =>
+                                      setConfirmDelete({
+                                        kind: 'entry',
+                                        id: m.payrollEntryId,
+                                        label: `${m.monthLabel} (${ledger.employee.fullName})`,
+                                        detail: `Removes ${m.monthLabel} payroll calculation${m.paidAmountMinor > 0 ? `, its ${formatMoneyMinorClient(m.paidAmountMinor, currency)} payment(s),` : ''} and its payslip, and restores any deducted advance balance.`,
+                                      })
+                                    }
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
                               </div>
                             </TableCell>
                           </TableRow>
@@ -1211,6 +1272,7 @@ export function SalaryLedgerPanel({
                   <TableHead>Reference #</TableHead>
                   <TableHead>Remarks</TableHead>
                   <TableHead>Recorded By</TableHead>
+                  {canManagePayments && <TableHead className="text-right">Action</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1238,6 +1300,26 @@ export function SalaryLedgerPanel({
                         ? (userNamesById[p.processedByUserId] ?? p.processedByUserId.slice(0, 8))
                         : 'System'}
                     </TableCell>
+                    {canManagePayments && (
+                      <TableCell className="text-right">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          aria-label={`Delete ledger payment ${p.period} ${p.paymentDate}`}
+                          onClick={() =>
+                            setConfirmDelete({
+                              kind: 'payment',
+                              id: p.id,
+                              label: `Payment ${formatMoneyMinorClient(p.amountMinor, p.currency)} (${p.period})`,
+                              detail: `Deletes the salary payment on ${p.paymentDate} and updates remaining month balance automatically.`,
+                            })
+                          }
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>
@@ -1456,6 +1538,37 @@ export function SalaryLedgerPanel({
       </Dialog>
 
       <PayslipViewerDialog payslip={viewingSlip} onClose={() => setViewingSlip(null)} />
+
+      <Dialog
+        open={Boolean(confirmDelete)}
+        onOpenChange={(open) => !open && !deletingItem && setConfirmDelete(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm Permanent Deletion</DialogTitle>
+            <DialogDescription>{confirmDelete?.label}</DialogDescription>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">{confirmDelete?.detail}</p>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deletingItem}
+              onClick={() => setConfirmDelete(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deletingItem}
+              onClick={() => void handleConfirmDelete()}
+            >
+              {deletingItem ? 'Deleting...' : 'Delete Permanently'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

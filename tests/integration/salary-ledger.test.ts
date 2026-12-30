@@ -334,5 +334,46 @@ describe('Month-Wise Salary Ledger & Accumulated Pending Salary Integration', ()
     );
     expect(rahulOwnLedger.employee.id).toBe(DEMO_IDS.bhawani.empRahul);
     expect(rahulOwnLedger.months.length).toBeGreaterThanOrEqual(3);
+
+    // 10) Delete workflows: Employee blocked; Admin deletes accidental advances, payments, entries/payslips & runs cleanly
+    await expect(
+      container.services.payroll.deleteAdvance(rahulCtx, karanAdv.id),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      container.services.payroll.deleteSalaryPayment(rahulCtx, payManualDec.payments[0]!.id),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      container.services.payroll.deletePayrollEntry(rahulCtx, decRow!.payrollEntryId),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Deleting an unrecovered advance succeeds
+    await container.services.payroll.deleteAdvance(adminCtx, karanAdv.id);
+    const afterAdvDelete = await container.services.payroll.getEmployeeSalaryLedger(adminCtx, empId);
+    expect(afterAdvDelete.summary.pendingAdvanceBalanceMinor).toBe(0);
+
+    // Deleting an advance already deducted in finalized payroll is blocked until that entry is removed
+    const seededNovAdv = await container.services.payroll.listAdvances(adminCtx, { page: 1, pageSize: 50 }, DEMO_IDS.bhawani.empRahul);
+    const deductedAdv = seededNovAdv.items.find((a) => a.status === 'DEDUCTED')!;
+    await expect(
+      container.services.payroll.deleteAdvance(adminCtx, deductedAdv.id),
+    ).rejects.toMatchObject({ code: 'BUSINESS_RULE_VIOLATION' });
+
+    // Deleting manual payment restores Dec remaining balance from ₹10k back to ₹15k
+    await container.services.payroll.deleteSalaryPayment(adminCtx, payManualDec.payments[0]!.id);
+    const afterPayDelete = await container.services.payroll.getEmployeeSalaryLedger(adminCtx, empId);
+    const decAfterPayDelete = afterPayDelete.months.find((m) => m.period === '2026-12')!;
+    expect(decAfterPayDelete.paidAmountMinor).toBe(0);
+    expect(decAfterPayDelete.remainingAmountMinor).toBe(1500000);
+
+    // Delete Karan's Nov entry (has partial payments) -> deletes entry, payslip & linked Nov payment cleanly
+    await container.services.payroll.deletePayrollEntry(adminCtx, novRow!.payrollEntryId);
+    const afterNovDelete = await container.services.payroll.getEmployeeSalaryLedger(adminCtx, empId);
+    expect(afterNovDelete.months.some((m) => m.period === '2026-11')).toBe(false);
+    expect(afterNovDelete.months).toHaveLength(2); // Oct + Dec remain
+
+    // Delete whole Oct payroll run cleanly
+    await container.services.payroll.deletePayrollRun(adminCtx, octRow!.payrollRunId);
+    const afterOctRunDelete = await container.services.payroll.getEmployeeSalaryLedger(adminCtx, empId);
+    expect(afterOctRunDelete.months.some((m) => m.period === '2026-10')).toBe(false);
   });
 });

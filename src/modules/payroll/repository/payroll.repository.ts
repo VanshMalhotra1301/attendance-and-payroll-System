@@ -32,6 +32,7 @@ export interface PayrollRepository {
     employeeId?: string,
   ): Promise<boolean>;
   saveRun(ctx: OrgContext, run: PayrollRun, expectedVersion?: number, tx?: TransactionScope): Promise<void>;
+  deleteRun(ctx: OrgContext, payrollRunId: string, tx?: TransactionScope): Promise<void>;
 
   listEntriesForRun(
     ctx: OrgContext,
@@ -58,6 +59,7 @@ export interface PayrollRepository {
   lockEntryForPayment(ctx: OrgContext, entryId: string, tx: TransactionScope): Promise<void>;
   saveEntry(ctx: OrgContext, entry: PayrollEntry, tx?: TransactionScope): Promise<void>;
   saveEntriesForRun(ctx: OrgContext, payrollRunId: string, entries: readonly PayrollEntry[], tx?: TransactionScope): Promise<void>;
+  deleteEntry(ctx: OrgContext, payrollEntryId: string, tx?: TransactionScope): Promise<void>;
 
   listPayslips(
     ctx: OrgContext,
@@ -66,6 +68,8 @@ export interface PayrollRepository {
   ): Promise<PaginatedResult<Payslip>>;
   findPayslipById(ctx: OrgContext, payslipId: string): Promise<Payslip | null>;
   savePayslips(ctx: OrgContext, payslips: readonly Payslip[], tx?: TransactionScope): Promise<void>;
+  deletePayslipForEntry(ctx: OrgContext, payrollEntryId: string, tx?: TransactionScope): Promise<void>;
+  deletePayslipsForRun(ctx: OrgContext, payrollRunId: string, tx?: TransactionScope): Promise<void>;
 
   listSalaryPaymentsForRun(ctx: OrgContext, payrollRunId: string, tx?: TransactionScope): Promise<readonly SalaryPayment[]>;
   listSalaryPayments(
@@ -78,8 +82,12 @@ export interface PayrollRepository {
     paymentBatchId: string,
     tx?: TransactionScope,
   ): Promise<readonly SalaryPayment[]>;
+  findSalaryPaymentById(ctx: OrgContext, paymentId: string, tx?: TransactionScope): Promise<SalaryPayment | null>;
   findSalaryPaymentByIdempotencyKey(ctx: OrgContext, idempotencyKey: string, tx?: TransactionScope): Promise<SalaryPayment | null>;
   saveSalaryPayment(ctx: OrgContext, payment: SalaryPayment, expectedVersion?: number, tx?: TransactionScope): Promise<void>;
+  deleteSalaryPayment(ctx: OrgContext, paymentId: string, tx?: TransactionScope): Promise<void>;
+  deleteSalaryPaymentsForEntry(ctx: OrgContext, payrollEntryId: string, tx?: TransactionScope): Promise<void>;
+  deleteSalaryPaymentsForRun(ctx: OrgContext, payrollRunId: string, tx?: TransactionScope): Promise<void>;
 
   listAdvances(
     ctx: OrgContext,
@@ -102,7 +110,8 @@ export interface PayrollRepository {
     expectedVersion?: number,
     tx?: TransactionScope,
   ): Promise<void>;
-  listAdvanceRepayments(ctx: OrgContext, advanceId: string): Promise<readonly AdvanceRepayment[]>;
+  deleteAdvance(ctx: OrgContext, advanceId: string, tx?: TransactionScope): Promise<void>;
+  listAdvanceRepayments(ctx: OrgContext, advanceId: string, tx?: TransactionScope): Promise<readonly AdvanceRepayment[]>;
   listAdvanceRepaymentsForEntry(ctx: OrgContext, payrollEntryId: string): Promise<readonly AdvanceRepayment[]>;
   listAdvanceRepaymentsForEntries(
     ctx: OrgContext,
@@ -110,4 +119,9 @@ export interface PayrollRepository {
     tx?: TransactionScope,
   ): Promise<readonly AdvanceRepayment[]>;
   appendAdvanceRepayment(ctx: OrgContext, repayment: AdvanceRepayment, tx?: TransactionScope): Promise<void>;
+  deleteAdvanceRepaymentsForEntries(
+    ctx: OrgContext,
+    payrollEntryIds: readonly string[],
+    tx?: TransactionScope,
+  ): Promise<void>;
 }

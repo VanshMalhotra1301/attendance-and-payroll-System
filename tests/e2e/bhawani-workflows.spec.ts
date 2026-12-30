@@ -280,6 +280,25 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
     await expect(page.getByText('UPI-E2E-1218')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText('2026-12-18')).toBeVisible();
 
+    // Issue an accidental duplicate advance and delete it immediately via the Delete button
+    await page.getByRole('button', { name: /Issue Advance/i }).click();
+    await page.getByLabel('Employee', { exact: true }).click();
+    await page.getByRole('option', { name: /Rahul Sharma/i }).click();
+    await page.getByLabel(/Advance Amount/i).fill('200');
+    await page.getByLabel('Advance Date', { exact: true }).fill('2026-12-19');
+    await page.getByLabel(/Reference Number/i).fill('DUP-ADV-DEL');
+    await page.getByRole('dialog').getByRole('button', { name: /Issue Advance/i }).click();
+    await expect(page.getByText('DUP-ADV-DEL')).toBeVisible({ timeout: 15_000 });
+
+    const advTable = page.getByRole('table').filter({ hasText: 'Applicable Month' });
+    await advTable
+      .locator('tr', { hasText: 'DUP-ADV-DEL' })
+      .getByRole('button', { name: /Delete advance/i })
+      .click();
+    await expect(page.getByRole('heading', { name: 'Confirm Permanent Deletion' })).toBeVisible();
+    await page.getByRole('button', { name: 'Delete Permanently' }).click();
+    await expect(page.getByText('DUP-ADV-DEL')).toHaveCount(0, { timeout: 15_000 });
+
     // Generate December 2026 payroll preview & inspect Register columns + full deduction
     await page.getByRole('button', { name: /Generate & Preview Payroll/i }).click();
     await expect(page.getByText(/Payroll Register · 2026-12/i)).toBeVisible({ timeout: 20_000 });
@@ -369,6 +388,16 @@ test.describe('Bhawani Auto Parts E2E Workflows & Role Security', () => {
 
     await expect(page.getByText('E2E-FIFO-2K')).toBeVisible({ timeout: 25_000 });
     await expect(page.getByText('Ledger FIFO installment')).toBeVisible();
+
+    // Delete the test payment on Salary Ledger and verify it disappears cleanly
+    const payHistoryRow = page
+      .getByRole('table')
+      .filter({ hasText: 'Allocated Month' })
+      .locator('tr', { hasText: 'E2E-FIFO-2K' });
+    await payHistoryRow.getByRole('button', { name: /Delete ledger payment/i }).click();
+    await expect(page.getByRole('heading', { name: 'Confirm Permanent Deletion' })).toBeVisible();
+    await page.getByRole('button', { name: 'Delete Permanently' }).click();
+    await expect(page.getByText('E2E-FIFO-2K')).toHaveCount(0, { timeout: 15_000 });
     await signOut(page);
 
     // Verify Employee self-service sees own Month-Wise Salary Ledger

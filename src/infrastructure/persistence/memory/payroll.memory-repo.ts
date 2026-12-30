@@ -136,6 +136,10 @@ export class InMemoryPayrollRepository implements PayrollRepository {
     this.store.payrollRuns.set(run.id, structuredClone(run));
   }
 
+  async deleteRun(_ctx: OrgContext, payrollRunId: string): Promise<void> {
+    this.store.payrollRuns.delete(payrollRunId);
+  }
+
   async listEntriesForRun(_ctx: OrgContext, payrollRunId: string): Promise<readonly PayrollEntry[]> {
     return Array.from(this.store.payrollEntries.values())
       .filter((e) => e.payrollRunId === payrollRunId)
@@ -181,6 +185,10 @@ export class InMemoryPayrollRepository implements PayrollRepository {
 
   async saveEntry(_ctx: OrgContext, entry: PayrollEntry): Promise<void> {
     this.store.payrollEntries.set(entry.id, structuredClone(entry));
+  }
+
+  async deleteEntry(_ctx: OrgContext, payrollEntryId: string): Promise<void> {
+    this.store.payrollEntries.delete(payrollEntryId);
   }
 
   async saveEntriesForRun(
@@ -238,6 +246,22 @@ export class InMemoryPayrollRepository implements PayrollRepository {
     }
   }
 
+  async deletePayslipForEntry(_ctx: OrgContext, payrollEntryId: string): Promise<void> {
+    for (const [id, slip] of this.store.payslips.entries()) {
+      if (slip.payrollEntryId === payrollEntryId) {
+        this.store.payslips.delete(id);
+      }
+    }
+  }
+
+  async deletePayslipsForRun(_ctx: OrgContext, payrollRunId: string): Promise<void> {
+    for (const [id, slip] of this.store.payslips.entries()) {
+      if (slip.payrollRunId === payrollRunId) {
+        this.store.payslips.delete(id);
+      }
+    }
+  }
+
   async listSalaryPaymentsForRun(_ctx: OrgContext, payrollRunId: string): Promise<readonly SalaryPayment[]> {
     return Array.from(this.store.salaryPayments.values())
       .filter((p) => p.payrollRunId === payrollRunId)
@@ -269,6 +293,14 @@ export class InMemoryPayrollRepository implements PayrollRepository {
       .map((p) => structuredClone(p));
   }
 
+  async findSalaryPaymentById(
+    _ctx: OrgContext,
+    paymentId: string,
+  ): Promise<SalaryPayment | null> {
+    const found = this.store.salaryPayments.get(paymentId);
+    return found ? structuredClone(found) : null;
+  }
+
   async findSalaryPaymentByIdempotencyKey(
     _ctx: OrgContext,
     idempotencyKey: string,
@@ -289,6 +321,26 @@ export class InMemoryPayrollRepository implements PayrollRepository {
       assertExpectedVersion(existing.version, expectedVersion, 'SalaryPayment');
     }
     this.store.salaryPayments.set(payment.id, structuredClone(payment));
+  }
+
+  async deleteSalaryPayment(_ctx: OrgContext, paymentId: string): Promise<void> {
+    this.store.salaryPayments.delete(paymentId);
+  }
+
+  async deleteSalaryPaymentsForEntry(_ctx: OrgContext, payrollEntryId: string): Promise<void> {
+    for (const [id, p] of this.store.salaryPayments.entries()) {
+      if (p.payrollEntryId === payrollEntryId) {
+        this.store.salaryPayments.delete(id);
+      }
+    }
+  }
+
+  async deleteSalaryPaymentsForRun(_ctx: OrgContext, payrollRunId: string): Promise<void> {
+    for (const [id, p] of this.store.salaryPayments.entries()) {
+      if (p.payrollRunId === payrollRunId) {
+        this.store.salaryPayments.delete(id);
+      }
+    }
   }
 
   async listAdvances(
@@ -346,6 +398,10 @@ export class InMemoryPayrollRepository implements PayrollRepository {
     this.store.employeeAdvances.set(advance.id, structuredClone(advance));
   }
 
+  async deleteAdvance(_ctx: OrgContext, advanceId: string): Promise<void> {
+    this.store.employeeAdvances.delete(advanceId);
+  }
+
   async listAdvanceRepayments(_ctx: OrgContext, advanceId: string): Promise<readonly AdvanceRepayment[]> {
     return Array.from(this.store.advanceRepayments.values())
       .filter((r) => r.advanceId === advanceId)
@@ -376,5 +432,18 @@ export class InMemoryPayrollRepository implements PayrollRepository {
 
   async appendAdvanceRepayment(_ctx: OrgContext, repayment: AdvanceRepayment): Promise<void> {
     this.store.advanceRepayments.set(repayment.id, structuredClone(repayment));
+  }
+
+  async deleteAdvanceRepaymentsForEntries(
+    _ctx: OrgContext,
+    payrollEntryIds: readonly string[],
+  ): Promise<void> {
+    if (payrollEntryIds.length === 0) return;
+    const entrySet = new Set(payrollEntryIds);
+    for (const [id, rep] of this.store.advanceRepayments.entries()) {
+      if (rep.payrollEntryId && entrySet.has(rep.payrollEntryId)) {
+        this.store.advanceRepayments.delete(id);
+      }
+    }
   }
 }
